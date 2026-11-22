@@ -1,6 +1,9 @@
 //! The real `azukari` binary (wired to oo7) with no usable Secret Service: it must fail
 //! closed, fast, and must not need D-Bus at all when nothing has to be resolved.
 
+// Tests drive the launcher as a child process, which azukari itself never does.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use common::text;

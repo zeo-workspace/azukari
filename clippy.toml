@@ -1,0 +1,16 @@
+# Invariants the compiler can hold for us.
+disallowed-macros = [
+    # In exec mode stdout and stderr belong to the child from the moment of the exec,
+    # and stdout is an MCP JSON-RPC stream; before it, logs are JSON (src/log.rs).
+    { path = "std::println", reason = "stdout is the protocol stream; write through app::write_out" },
+    { path = "std::print", reason = "stdout is the protocol stream; write through app::write_out" },
+    { path = "std::eprintln", reason = "logs are JSON lines; use log::Logger" },
+    { path = "std::eprint", reason = "logs are JSON lines; use log::Logger" },
+    { path = "std::dbg", reason = "may print a value; use log::Logger without values" },
+]
+disallowed-methods = [
+    # exec, never spawn: a resident parent would sit in the MCP pipe (R6).
+    { path = "std::process::Command::spawn", reason = "azukari execs; it never spawns (R6)" },
+    { path = "std::process::Command::output", reason = "azukari execs; it never spawns (R6)" },
+    { path = "std::process::Command::status", reason = "azukari execs; it never spawns (R6)" },
+]

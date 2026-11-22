@@ -1,6 +1,9 @@
 //! The real `azukari` binary against a fake Secret Service on a private bus: the oo7
 //! path, from connection to exec. Never the operator's bus: the address is the fake's.
 
+// Tests drive the launcher as a child process, which azukari itself never does.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 mod fake;
 

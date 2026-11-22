@@ -2,6 +2,8 @@
 //! fixed in-memory store): the value reaches the child's environment and nothing else.
 
 #![cfg(feature = "test-support")]
+// Tests drive the launcher as a child process, which azukari itself never does.
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 
