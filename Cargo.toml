@@ -1,0 +1,66 @@
+[package]
+name = "azukari"
+version = "0.1.0"
+edition = "2024"
+# oo7 0.7.3 declares 1.95; the desktop and the lab image run 1.100.
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+description = "Resolve secret:// references from the Secret Service into a command's environment, then exec it"
+repository = "https://github.com/zeo-workspace/azukari"
+readme = "README.md"
+keywords = ["secret-service", "keyring", "mcp", "exec", "secrets"]
+categories = ["command-line-utilities", "authentication"]
+publish = false
+
+[features]
+# Builds `azukari-memstore`, the launcher wired to a fixed in-memory store, so the
+# integration and leak tests can exercise the real exec path without any D-Bus.
+# Never enabled by a release build.
+test-support = []
+
+[dependencies]
+# Secret Service client. Same crate as Zed's credential provider; bentoo packages
+# app-crypt/oo7-0.7.3, so these crates are already vendored there. Defaults are
+# spelled out: tokio as the runtime, the pure-Rust crypto for the encrypted session.
+oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
+# A current-thread runtime for oo7, `time` for the D-Bus timeout (R11), `sync` for
+# connecting lazily (no D-Bus at all when no reference needs it).
+tokio = { version = "1.54", default-features = false, features = ["rt", "time", "sync"] }
+zeroize = "1.9"
+# memfd_create + seals for `--fd` (R8), and fd flags.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# The leak tests compare a probe's sha256 of what it received with the expected
+# value's. sha2 is already in oo7's dependency graph (native_crypto).
+sha2 = "0.11"
+
+[[bin]]
+name = "azukari"
+path = "src/main.rs"
+
+[[bin]]
+name = "azukari-memstore"
+path = "src/bin/memstore.rs"
+required-features = ["test-support"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+# Allowed: these pedantic lints fire on idiomatic code here and add no safety.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
