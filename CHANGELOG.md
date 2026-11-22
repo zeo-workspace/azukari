@@ -4,28 +4,40 @@ All notable changes to azukari are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Changes are
-recorded under `## [Unreleased]` as they land; that section is renamed
-`## [X.Y.Z] — YYYY-MM-DD` when the tag `vX.Y.Z` is cut.
-
-## [Unreleased]
+recorded under `## [Unreleased]
 
 ### Added
 
-- **Exec mode**: `azukari [--] COMMAND [ARG]...` replaces every environment value of the
-  form `secret://SERVICE/ACCOUNT` (or `keyring://…`) with the Secret Service item whose
-  attributes are `service=SERVICE account=ACCOUNT` — what `secret-tool store` writes —
-  searched across every collection, then execs the command (same PID, stdio untouched).
-- Fails closed: an unresolved, locked, malformed or embedded reference exits 2 before the
-  command starts and names the variable and reference, never a value.
+- **Exec mode**: `azukari --env NAME... [--] COMMAND [ARG]...` replaces each variable
+  named with `--env`, whose value must be `secret://SERVICE/ACCOUNT`, with the one Secret
+  Service item whose attributes are `service=SERVICE account=ACCOUNT` — what
+  `secret-tool store` writes — searched across every collection, then execs the command
+  (same PID, stdio untouched).
+- **Only named variables are resolved.** A reference in any other variable is passed
+  through untouched and its name logged once at `warn`, so a reference inherited from the
+  MCP client's environment never becomes a secret in every wrapped server.
+- Fails closed with exit 2, naming the variable, never a value: a named variable unset,
+  not a reference, malformed, present twice in the environment, unresolved, locked,
+  matched by two or more items (`ambiguous`), or resolving to an empty value
+  (`empty_or_locked`, what KWallet returns for an item of a locked wallet).
 - A reference anywhere in the command's arguments is refused with exit 2.
+- The Secret Service session is encrypted (DH); `--allow-plain-session` accepts a provider
+  that refuses it, logged at `warn`; without it such a provider fails with
+  `encryption_refused`.
+- The process is not dumpable while it holds values (`PR_SET_DUMPABLE=0`); the exec'd
+  command gets its normal dumpability back.
 - `AZUKARI_TIMEOUT` (seconds, default 5) bounds every lookup and every D-Bus call.
 - `AZUKARI_LOG` (`off`, `error`, `warn`, `info`, `debug`; default `error`): one JSON object
-  per line on stderr, before the exec only.
+  per line on stderr, before the exec only. References appear as
+  `secret://SERVICE/<sha256:…>`; argument text never appears.
 - `--headers NAME=VALUE...` prints the JSON object Claude Code's `headersHelper` expects;
   references may appear anywhere inside a value; CR/LF and other control characters are
   refused.
-- `check [--json] [FILE...]` reports whether each reference resolves, without values: the
-  environment's by default, or the references found in the given files, by line.
-- `--fd NAME` delivers NAME's value as a sealed memfd and sets NAME to `/proc/self/fd/N`.
-- Exit codes: 2 usage or resolution error, 126 not executable, 127 command not found,
-  otherwise the command's own status.
+- `check [--json] [--env NAME]... [FILE...]` reports whether each reference resolves
+  without ever reading a value (search and lock state only); a dead or hung store is asked
+  once.
+- `--fd NAME` delivers NAME's value — any bytes, NUL included — as a sealed memfd at
+  offset 0 and sets NAME to `/proc/self/fd/N`.
+- Exit codes: 2 usage or resolution error, 126 not executable or exec failed (with the
+  reason, e.g. `too_big` for E2BIG), 127 command not found, otherwise the command's own
+  status.

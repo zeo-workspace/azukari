@@ -17,65 +17,87 @@ Store the value once, with the standard tool:
 printf %s 'the-key' | secret-tool store --label 'Figma API key' service figma account api-key
 ```
 
-Put the reference in the environment, and azukari in front of the command:
+Put the reference in the environment, and azukari in front of the command, **naming**
+the variable it must resolve:
 
 ```json
 "figma": {
   "command": "azukari",
-  "args": ["--", "npx", "-y", "figma-developer-mcp", "--stdio"],
+  "args": ["--env", "FIGMA_API_KEY", "--", "npx", "-y", "figma-developer-mcp", "--stdio"],
   "env": { "FIGMA_API_KEY": "secret://figma/api-key" }
 }
 ```
 
-At start azukari replaces each `secret://SERVICE/ACCOUNT` value in its environment with the
-item stored with `service=SERVICE account=ACCOUNT`, then **execs** the command: same PID,
-same stdio, nothing left in between. If any reference does not resolve — item missing,
-wallet locked, no session bus, timeout — it exits 2 before the command starts, naming the
-reference.
+At start azukari replaces each variable named with `--env` by the one item stored with
+`service=SERVICE account=ACCOUNT`, then **execs** the command: same PID, same stdio,
+nothing left in between. If any named reference does not resolve — item missing, wallet
+locked, two items matching, an empty value, no session bus, timeout — it exits 2 before
+the command starts, naming the variable.
+
+**Only named variables are resolved.** An MCP client hands its whole environment to every
+server it starts; resolving everything would turn one `GITHUB_TOKEN=secret://…` exported in
+a shell profile into a token inside every wrapped server. A reference in a variable that
+was not named is passed through untouched (the server sees the literal text, as it would
+without azukari), and azukari logs the variable's name once at `warn`.
 
 ```text
-azukari [--fd NAME]... [--] COMMAND [ARG]...   resolve env references, then exec
-azukari --headers NAME=VALUE...                print a JSON header object
-azukari check [--json] [FILE]...               does each reference resolve? (no values)
+azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
+azukari [--allow-plain-session] --headers NAME=VALUE...
+azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
 ```
 
-- **References**: `secret://SERVICE/ACCOUNT`, or `keyring://…` as an alias. The service
-  uses `[A-Za-z0-9._-]`, the account the same plus `@`; anything else as `%XX`. An env value
-  is either a plain value or exactly one reference.
+- **References**: `secret://SERVICE/ACCOUNT`. The service uses `[A-Za-z0-9._-]`, the
+  account the same plus `@`; anything else as `%XX`. A named variable must hold exactly
+  one reference; each name may be given once.
+- **Exactly one item** must carry the attributes. Two are ambiguous — a stale copy beside
+  a rotated key — and fail; remove the duplicate.
+- **`--fd NAME`** is for a server that reads a key file: NAME's value goes into a sealed
+  memfd (binary values, NUL bytes included) and NAME becomes `/proc/self/fd/N`
+  (`sh -c 'server --key-file "$NAME"'`).
 - **`--headers`** prints what Claude Code's `headersHelper` expects; references may sit
   inside a value: `"headersHelper": "azukari --headers 'Authorization=Bearer secret://github/pat'"`.
-- **`--fd NAME`** is for a server that reads a key file: NAME's value goes into a sealed
-  memfd and NAME becomes `/proc/self/fd/N` (`sh -c 'server --key-file "$NAME"'`).
-- **`check`** lists each reference in the environment (or in FILEs, by line) with `ok`,
-  `not_found`, `locked`, `unavailable`, `timeout` or `malformed`; exit 0 only when all are
-  `ok`. `--json` for scripts.
+- **`check`** reports each reference as `ok`, `not_found`, `locked`, `ambiguous`,
+  `unavailable`, `timeout`, `encryption_refused`, `malformed`, `not_set`…, without ever
+  reading a value: the FILEs' references (by line), else the `--env` names (what an exec
+  would resolve), else every reference in the environment. Exit 0 only when all are `ok`.
+  References are shown as `secret://SERVICE/<sha256:…>`, never with the account.
+- **`--allow-plain-session`** accepts a Secret Service that refuses the encrypted (DH)
+  session. Without it such a provider fails with `encryption_refused`: a plain session
+  carries the value across the bus in clear. KWallet's ksecretd, GNOME Keyring and
+  `secret-tool` use the encrypted one.
 - `secret-tool store` stores exactly the bytes it reads: use `printf %s`, not `echo`, or
   the newline becomes part of the key.
 - A program actually named `check` runs as `azukari -- check`.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300) | `5` |
+| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300). Raise it for a provider that asks for confirmation on each read (KeePassXC): nobody approves a dialog within 5 s | `5` |
 | `AZUKARI_LOG` | `off`, `error`, `warn`, `info`, `debug` — JSON lines on stderr | `error` |
 
-Exit codes: **2** usage or resolution error, **126** command not executable, **127**
-command not found, otherwise the command's own status.
+Exit codes: **2** usage or resolution error, **126** command not executable or exec failed
+(the log says why: `not_executable`, `too_big`, `out_of_memory`, …), **127** command not
+found, otherwise the command's own status.
 
 ## Security model
 
 **Protects** a secret at rest in configuration files (so in commits, backups, screenshots,
 and an agent reading the file), in argv (a reference in the command's arguments is refused
-rather than substituted), and in logs (never a value, its length or a prefix). The value
-reaches the child only through its environment or a sealed memfd. azukari's own copies are
-`zeroize`d before the exec; the copy in the new process is the delivery.
+rather than substituted), and in logs (never a value, its length, a prefix, the account,
+or the text of an argument). The value reaches the child only through its environment or a
+sealed memfd, and only for the variables the configuration names. It is read over an
+encrypted Secret Service session. While azukari holds it, the process is not dumpable: no
+core dump can write it to disk, and no same-uid process can read its memory; `execve`
+gives the server its normal dumpability back. azukari's own copies are `zeroize`d.
 
 **Does not protect** against a process running as the same user: it can ask an unlocked
 Secret Service for the item directly, or read `/proc/<pid>/environ` of the server. That
 limit is the store's, not the launcher's — a provider that confirms each retrieval, or a
 sandbox that keeps the session bus out, is what closes it. azukari never unlocks or
-prompts: a locked item is an error, so a launch never waits on a dialog nobody sees.
+prompts: a locked item is an error, and so is an empty value (KWallet returns one for an
+item of a locked wallet), so a launch never waits on a dialog nobody sees and never starts
+with an empty key.
 
-Never logged, never written to disk, never in argv. No network, no config file of its own.
+Never written to disk, never in argv. No network, no config file of its own.
 
 ## Dependencies
 
@@ -84,12 +106,14 @@ Never logged, never written to disk, never in argv. No network, no config file o
 | `oo7` | the Secret Service client (D-Bus, the encrypted session); the crate Zed uses, packaged in bentoo as `app-crypt/oo7` |
 | `tokio` | oo7's async runtime, current-thread only; `time` for the timeout, `sync` for connecting lazily |
 | `zeroize` | wiping values after use |
-| `rustix` | `memfd_create` and file seals for `--fd`, without `unsafe` |
+| `rustix` | `memfd_create` and file seals for `--fd`, `PR_SET_DUMPABLE`, without `unsafe` |
+| `sha2` | the short account hash in logs and `check` (already in oo7's graph) |
 | `serde`, `serde_json` | the JSON of `--headers`, `check --json` and the logs |
 
-Arguments are parsed by hand: four modes and one option do not need a parser crate.
-Dev-only: `sha2` (the leak tests compare hashes, never values) and `zbus` (the fake Secret
-Service in `tests/fake`), both already in oo7's dependency graph.
+Arguments are parsed by hand: four modes and three options do not need a parser crate.
+Dev-only: `zbus` (the fake Secret Service in `tests/fake`) and oo7's `unstable` feature
+(its DH key exchange and AES, so the fake can speak the encrypted session); neither adds
+a crate, and the release build does not see the feature.
 
 ## Development
 
@@ -102,7 +126,8 @@ The tests never touch a real session bus or wallet: every command they start get
 empty environment and a bus address of their own. `azukari-memstore` (built only with the
 `test-support` feature) is the real launcher wired to a fixed in-memory store, for the
 exec and leak tests; `tests/fake` runs a fake Secret Service on a private `dbus-daemon`
-with no service directories, for the oo7 path.
+with no service directories, for the oo7 path: the encrypted and the plain session,
+locked, ambiguous, empty and unsearchable cases.
 
 ## License
 

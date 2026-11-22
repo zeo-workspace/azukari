@@ -18,9 +18,12 @@ Only the latest release is supported; fixes are not backported.
 
 It guards secrets **at rest in configuration files** (they hold `secret://SERVICE/ACCOUNT`
 instead of the value), **in argv** (a reference in the command's arguments is refused,
-because `/proc/<pid>/cmdline` is readable by every user), and **in logs** (no value, length
-or prefix is ever logged). It fails closed: an unresolved reference exits 2 before the
-command starts.
+because `/proc/<pid>/cmdline` is readable by every user), **in logs** (no value, length,
+prefix, account or argument text is ever logged), **on the bus** (an encrypted session is
+required unless `--allow-plain-session` is given), and **in core dumps** (the process is
+not dumpable while it holds values). It resolves only the variables a configuration names
+with `--env`/`--fd`, never ones inherited from the client. It fails closed: an unresolved,
+locked, ambiguous or empty reference exits 2 before the command starts.
 
 It does **not** guard against a process running as the same user. Such a process can ask
 an unlocked Secret Service for the item itself, or read the server's
