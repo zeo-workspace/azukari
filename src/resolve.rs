@@ -389,3 +389,7 @@ pub fn elapsed_ms(started: Instant) -> u64 {
 #[cfg(test)]
 #[path = "resolve_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "resolve_names_tests.rs"]
+mod tests_names;
