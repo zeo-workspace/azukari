@@ -13,11 +13,19 @@ fn a_memfd_holds_the_value_and_is_sealed() {
         Ok(seals) => seals,
         Err(error) => panic!("{error}"),
     };
-    for seal in [SealFlags::SEAL, SealFlags::SHRINK, SealFlags::GROW, SealFlags::WRITE] {
+    for seal in [
+        SealFlags::SEAL,
+        SealFlags::SHRINK,
+        SealFlags::GROW,
+        SealFlags::WRITE,
+    ] {
         assert!(seals.contains(seal), "missing {seal:?} in {seals:?}");
     }
     let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
-    assert_eq!(std::fs::read(&path).ok().as_deref(), Some(&b"fixture-memfd-value"[..]));
+    assert_eq!(
+        std::fs::read(&path).ok().as_deref(),
+        Some(&b"fixture-memfd-value"[..])
+    );
     let writable = std::fs::OpenOptions::new().write(true).open(&path);
     let wrote = writable.and_then(|mut file| file.write_all(b"x"));
     assert!(wrote.is_err(), "a sealed memfd must refuse writes");
@@ -40,16 +48,25 @@ fn an_inherited_fd_survives_exec_and_avoids_stdio() {
     let octal = info
         .lines()
         .find_map(|line| line.strip_prefix("flags:"))
-        .map(str::trim)
-        .unwrap_or("");
+        .map_or("", str::trim);
     let flags = u32::from_str_radix(octal, 8);
     // O_CLOEXEC is 0o2000000 on Linux.
-    assert_eq!(flags.map(|f| f & 0o2_000_000), Ok(0), "fdinfo flags {octal:?}");
+    assert_eq!(
+        flags.map(|f| f & 0o2_000_000),
+        Ok(0),
+        "fdinfo flags {octal:?}"
+    );
 }
 
 #[test]
 fn exit_codes_follow_the_shell_convention() {
-    assert_eq!(exit_code_for(&std::io::Error::from(ErrorKind::NotFound)), 127);
-    assert_eq!(exit_code_for(&std::io::Error::from(ErrorKind::PermissionDenied)), 126);
+    assert_eq!(
+        exit_code_for(&std::io::Error::from(ErrorKind::NotFound)),
+        127
+    );
+    assert_eq!(
+        exit_code_for(&std::io::Error::from(ErrorKind::PermissionDenied)),
+        126
+    );
     assert_eq!(exit_code_for(&std::io::Error::other("x")), 126);
 }

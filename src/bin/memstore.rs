@@ -1,4 +1,7 @@
 //! The launcher wired to the fixed in-memory store; built only with `test-support`.
-fn main() -> std::process::ExitCode {
-    azukari::app::main_with(azukari::fixture::store())
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    azukari::app::main_with(|_: &azukari::cli::Settings| azukari::fixture::store())
 }

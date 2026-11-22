@@ -53,7 +53,12 @@ fn checks_references_in_the_environment() {
     let items = value["items"].as_array().cloned().unwrap_or_default();
     let status: Vec<(String, String)> = items
         .iter()
-        .map(|i| (i["source"].as_str().unwrap_or("").to_owned(), i["status"].as_str().unwrap_or("").to_owned()))
+        .map(|i| {
+            (
+                i["source"].as_str().unwrap_or("").to_owned(),
+                i["status"].as_str().unwrap_or("").to_owned(),
+            )
+        })
         .collect();
     assert_eq!(
         status,
@@ -65,7 +70,10 @@ fn checks_references_in_the_environment() {
         ]
     );
     assert_eq!(items[0]["ref"], "secret://figma/api-key");
-    assert!(items[3]["ref"].is_null(), "a malformed reference is not echoed");
+    assert!(
+        items[3]["ref"].is_null(),
+        "a malformed reference is not echoed"
+    );
     assert!(!report.ok());
 }
 
@@ -116,7 +124,10 @@ fn a_reference_is_looked_up_once_however_often_it_appears() {
     let store = store();
     let _ = block_on(check(
         &[],
-        &env(&[("A", "secret://figma/api-key"), ("B", "secret://figma/api-key")]),
+        &env(&[
+            ("A", "secret://figma/api-key"),
+            ("B", "secret://figma/api-key"),
+        ]),
         &store,
         Duration::from_millis(200),
     ));

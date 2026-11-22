@@ -1,5 +1,163 @@
-//! glue (stub).
+//! The glue both binaries share: settings, mode, runtime, then the outcome. The store
+//! arrives as a constructor, so `azukari` wires oo7 and the test launcher wires memory.
+
+use crate::check::check;
+use crate::cli::{self, Mode, Settings, UsageError};
+use crate::exec::hand_over;
+use crate::headers::render;
+use crate::log::{Level, Logger};
+use crate::resolve::{ExecPlan, plan_exec};
 use crate::store::SecretStore;
+use serde_json::json;
+use std::ffi::OsString;
+use std::io::Write;
 use std::process::ExitCode;
 
-pub fn main_with<S: SecretStore>(_store: S) -> ExitCode { unimplemented!() }
+pub const HELP: &str = "\
+azukari - hand a command its secrets from the Secret Service, then get out of the way
+
+Usage:
+  azukari [--fd NAME]... [--] COMMAND [ARG]...
+  azukari --headers NAME=VALUE...
+  azukari check [--json] [FILE]...
+
+Every environment variable whose value is a reference, secret://SERVICE/ACCOUNT
+(or keyring://SERVICE/ACCOUNT), is replaced by the item stored with the attributes
+service=SERVICE account=ACCOUNT (as `secret-tool store` writes them), then azukari
+execs COMMAND. Anything unresolved exits 2 before the command starts. A reference in
+the command's arguments is refused: arguments are readable by every user.
+
+  --fd NAME        deliver NAME's value as a sealed memfd; NAME becomes /proc/self/fd/N
+  --headers ...    print a JSON header object (Claude Code's headersHelper); references
+                   may appear anywhere in a value
+  check [--json]   report whether each reference resolves, never its value; with FILEs,
+                   the references found in them
+
+Environment: AZUKARI_TIMEOUT (seconds per lookup, default 5), AZUKARI_LOG (off, error,
+warn, info, debug; default error). Exit: 2 usage or resolution error, 126 not
+executable, 127 command not found, otherwise the command's own status.
+";
+
+/// What `run` decided: exit now, or replace the process.
+#[derive(Debug)]
+pub enum Outcome {
+    Exit(u8),
+    Exec(ExecPlan),
+}
+
+pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> ExitCode {
+    let settings = match cli::settings_from(|name| std::env::var_os(name)) {
+        Ok(settings) => settings,
+        Err(error) => {
+            log_usage(&Logger::stderr(Level::Error), &error);
+            return ExitCode::from(2);
+        }
+    };
+    let logger = Logger::stderr(settings.log_level);
+    let mode = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(mode) => mode,
+        Err(error) => {
+            log_usage(&logger, &error);
+            return ExitCode::from(2);
+        }
+    };
+    let mut stdout = std::io::stdout().lock();
+    match mode {
+        Mode::Help => return ExitCode::from(write_out(&mut stdout, HELP.as_bytes(), &logger)),
+        Mode::Version => {
+            let version = format!("azukari {}\n", env!("CARGO_PKG_VERSION"));
+            return ExitCode::from(write_out(&mut stdout, version.as_bytes(), &logger));
+        }
+        _ => {}
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            logger.log(
+                Level::Error,
+                "runtime_failed",
+                json!({"detail": error.to_string()}),
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let store = make_store(&settings);
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let outcome = runtime.block_on(run(mode, env, &store, &settings, &logger, &mut stdout));
+    // The D-Bus connection and the runtime's threads end here, before the exec.
+    drop(store);
+    drop(runtime);
+    drop(stdout);
+    match outcome {
+        Outcome::Exit(code) => ExitCode::from(code),
+        Outcome::Exec(plan) => ExitCode::from(hand_over(plan, &logger)),
+    }
+}
+
+pub async fn run<S: SecretStore>(
+    mode: Mode,
+    env: Vec<(OsString, OsString)>,
+    store: &S,
+    settings: &Settings,
+    logger: &Logger,
+    stdout: &mut dyn Write,
+) -> Outcome {
+    match mode {
+        Mode::Exec { fds, command } => {
+            match plan_exec(command, &fds, env, store, settings.timeout, logger).await {
+                Ok(plan) => Outcome::Exec(plan),
+                Err(_) => Outcome::Exit(2),
+            }
+        }
+        Mode::Headers(specs) => match render(&specs, store, settings.timeout, logger).await {
+            Ok(object) => Outcome::Exit(write_out(stdout, &object, logger)),
+            Err(_) => Outcome::Exit(2),
+        },
+        Mode::Check { json, files } => {
+            let report = check(&files, &env, store, settings.timeout).await;
+            let text = if json {
+                report.to_json()
+            } else {
+                report.to_text()
+            };
+            if write_out(stdout, &text, logger) != 0 {
+                return Outcome::Exit(2);
+            }
+            Outcome::Exit(if report.ok() { 0 } else { 2 })
+        }
+        Mode::Help | Mode::Version => Outcome::Exit(0),
+    }
+}
+
+/// Writes to stdout; the exit code to use (0, or 2 when stdout is gone).
+fn write_out(stdout: &mut dyn Write, bytes: &[u8], logger: &Logger) -> u8 {
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Ok(()) => 0,
+        Err(error) => {
+            logger.log(
+                Level::Error,
+                "stdout_failed",
+                json!({"detail": error.to_string()}),
+            );
+            2
+        }
+    }
+}
+
+fn log_usage(logger: &Logger, error: &UsageError) {
+    let detail = match error {
+        UsageError::UnknownOption(option) => json!(option),
+        UsageError::MissingValue(option) => json!(option),
+        UsageError::BadFdName(name) => json!(name),
+        UsageError::BadSetting { name, reason } => json!(format!("{name}: {reason}")),
+        UsageError::NoCommand | UsageError::EmptyHeaders => json!(null),
+    };
+    logger.log(
+        Level::Error,
+        "usage",
+        json!({"reason": error.code(), "detail": detail, "hint": "azukari --help"}),
+    );
+}

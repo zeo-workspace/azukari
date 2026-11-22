@@ -43,16 +43,33 @@ fn the_value_reaches_the_child_env_and_nowhere_else() {
     };
     let stdout = text(&output.stdout);
     let stderr = text(&output.stderr);
-    assert!(output.status.success(), "status {:?}, stderr {stderr}", output.status);
+    assert!(
+        output.status.success(),
+        "status {:?}, stderr {stderr}",
+        output.status
+    );
     let mut lines = stdout.lines();
-    assert_eq!(lines.next(), Some(sha256_hex(FIGMA_VALUE).as_str()), "probe got the wrong value");
+    assert_eq!(
+        lines.next(),
+        Some(sha256_hex(FIGMA_VALUE).as_str()),
+        "probe got the wrong value"
+    );
     // Same pid: azukari replaced itself, nothing sits between client and server.
     assert_eq!(lines.next(), Some(format!("pid={pid}").as_str()));
     let cmdline = lines.next().unwrap_or("");
     assert!(cmdline.starts_with("sh -c "), "{cmdline}");
-    assert!(!contains(cmdline.as_bytes(), FIGMA_VALUE), "value in argv: {cmdline}");
-    assert!(!contains(&output.stderr, FIGMA_VALUE), "value in stderr: {stderr}");
-    assert!(stderr.contains("\"event\":\"resolve\""), "debug log expected: {stderr}");
+    assert!(
+        !contains(cmdline.as_bytes(), FIGMA_VALUE),
+        "value in argv: {cmdline}"
+    );
+    assert!(
+        !contains(&output.stderr, FIGMA_VALUE),
+        "value in stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("\"event\":\"resolve\""),
+        "debug log expected: {stderr}"
+    );
     assert!(stderr.contains("secret://figma/api-key"), "{stderr}");
 }
 
@@ -86,14 +103,21 @@ fn stdout_and_stdin_pass_through_byte_for_byte() {
 #[test]
 fn a_reference_in_argv_is_refused_before_anything_runs() {
     let output = launcher()
-        .args(["--", "sh", "-c", "echo ran", "sh", "--key=secret://figma/api-key"])
+        .args([
+            "--",
+            "sh",
+            "-c",
+            "echo ran",
+            "sh",
+            "--key=secret://figma/api-key",
+        ])
         .output();
     let output = match output {
         Ok(output) => output,
         Err(error) => panic!("{error}"),
     };
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty(), "the command must not run");
+    assert_eq!(text(&output.stdout), "", "the command must not run");
     let stderr = text(&output.stderr);
     assert!(stderr.contains("reference_in_argv"), "{stderr}");
     assert!(stderr.contains("env"), "{stderr}");
@@ -110,7 +134,7 @@ fn a_missing_item_exits_2_naming_the_reference() {
         Err(error) => panic!("{error}"),
     };
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(text(&output.stdout), "");
     let stderr = text(&output.stderr);
     assert!(stderr.contains("secret://figma/missing"), "{stderr}");
     assert!(stderr.contains("not_found"), "{stderr}");
@@ -127,7 +151,7 @@ fn a_locked_item_exits_2() {
         Err(error) => panic!("{error}"),
     };
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(text(&output.stdout), "");
     assert!(text(&output.stderr).contains("locked"));
 }
 
@@ -144,14 +168,20 @@ fn a_hanging_store_times_out_with_exit_2() {
         Err(error) => panic!("{error}"),
     };
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(text(&output.stderr).contains("timeout"));
 }
 
 #[test]
 fn a_missing_command_exits_127() {
-    let output = launcher().args(["--", "azukari-no-such-command-xyz"]).output();
+    let output = launcher()
+        .args(["--", "azukari-no-such-command-xyz"])
+        .output();
     match output {
         Ok(output) => assert_eq!(output.status.code(), Some(127), "{}", text(&output.stderr)),
         Err(error) => panic!("{error}"),
@@ -206,7 +236,11 @@ env | grep -c fixture- || true"#;
 #[test]
 fn headers_mode_prints_the_json_object() {
     let output = launcher()
-        .args(["--headers", "Authorization=Bearer secret://github/pat", "X-Static=1"])
+        .args([
+            "--headers",
+            "Authorization=Bearer secret://github/pat",
+            "X-Static=1",
+        ])
         .output();
     let output = match output {
         Ok(output) => output,
@@ -234,7 +268,11 @@ fn check_json_reports_without_values() {
         Ok(output) => output,
         Err(error) => panic!("{error}"),
     };
-    assert_eq!(output.status.code(), Some(2), "a missing reference fails the check");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a missing reference fails the check"
+    );
     assert!(!contains(&output.stdout, FIGMA_VALUE));
     let value: serde_json::Value = match serde_json::from_slice(&output.stdout) {
         Ok(value) => value,
