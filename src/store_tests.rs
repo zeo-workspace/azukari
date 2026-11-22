@@ -22,7 +22,10 @@ fn reference(text: &str) -> Reference {
 fn in_memory_store_returns_a_stored_value() {
     let store = InMemorySecretStore::new().with_value("figma", "api-key", b"v4lue");
     let found = block_on(store.lookup(&reference("secret://figma/api-key")));
-    assert_eq!(found.map(|v| v.map(|v| v.to_vec())), Ok(Some(b"v4lue".to_vec())));
+    assert_eq!(
+        found.map(|v| v.map(|v| v.to_vec())),
+        Ok(Some(b"v4lue".to_vec()))
+    );
 }
 
 #[test]

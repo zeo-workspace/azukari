@@ -32,7 +32,11 @@ fn the_default_level_is_error() {
 fn an_event_is_one_json_object_per_line() {
     let sink = MemorySink::default();
     let logger = Logger::new(Level::Info, Box::new(sink.clone()));
-    logger.log(Level::Info, "resolve", json!({"ref": "secret://a/b", "ok": true}));
+    logger.log(
+        Level::Info,
+        "resolve",
+        json!({"ref": "secret://a/b", "ok": true}),
+    );
     logger.log(Level::Error, "unresolved", json!({"var": "A"}));
     let events = lines(&sink);
     assert_eq!(events.len(), 2);
@@ -64,14 +68,18 @@ fn off_drops_everything() {
     let sink = MemorySink::default();
     let logger = Logger::new(Level::Off, Box::new(sink.clone()));
     logger.log(Level::Error, "unresolved", json!({}));
-    assert!(sink.contents().is_empty());
+    assert_eq!(sink.contents(), "");
 }
 
 #[test]
 fn fields_cannot_override_the_envelope() {
     let sink = MemorySink::default();
     let logger = Logger::new(Level::Info, Box::new(sink.clone()));
-    logger.log(Level::Info, "resolve", json!({"event": "forged", "level": "debug"}));
+    logger.log(
+        Level::Info,
+        "resolve",
+        json!({"event": "forged", "level": "debug"}),
+    );
     let events = lines(&sink);
     assert_eq!(events[0]["event"], "resolve");
     assert_eq!(events[0]["level"], "info");

@@ -116,8 +116,14 @@ fn invalid_char_reports_its_offset() {
 
 #[test]
 fn rejects_bad_percent_escapes() {
-    assert_eq!(err("secret://figma/a%G1"), RefError::BadEscape { offset: 16 });
-    assert_eq!(err("secret://figma/a%4"), RefError::BadEscape { offset: 16 });
+    assert_eq!(
+        err("secret://figma/a%G1"),
+        RefError::BadEscape { offset: 16 }
+    );
+    assert_eq!(
+        err("secret://figma/a%4"),
+        RefError::BadEscape { offset: 16 }
+    );
     assert_eq!(err("secret://figma/a%"), RefError::BadEscape { offset: 16 });
 }
 
@@ -195,7 +201,10 @@ fn scan_reports_malformed_tokens() {
 
 #[test]
 fn scan_of_plain_text_is_empty() {
-    assert!(scan("no references here, https://example.org/x").is_empty());
+    assert_eq!(
+        scan("no references here, https://example.org/x"),
+        Vec::<Embedded>::new()
+    );
 }
 
 #[test]
