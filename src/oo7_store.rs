@@ -9,7 +9,6 @@ use crate::store::{SecretStore, SecretValue, StoreError};
 use oo7::dbus::{Error as DbusError, ServiceError};
 use std::time::Duration;
 use tokio::sync::OnceCell;
-use zeroize::Zeroizing;
 
 /// Connects on the first lookup, so a command whose environment holds no reference
 /// never touches D-Bus (R5).
@@ -66,7 +65,7 @@ impl SecretStore for Oo7Store {
                     continue;
                 }
                 let secret = item.secret().await.map_err(|e| map_error(&e))?;
-                return Ok(Some(Zeroizing::new(secret.as_bytes().to_vec())));
+                return Ok(Some(SecretValue::new(secret.as_bytes().to_vec())));
             }
         }
         if locked {
@@ -74,6 +73,11 @@ impl SecretStore for Oo7Store {
         } else {
             Ok(None)
         }
+    }
+
+    /// Red stub: reads the value.
+    async fn probe(&self, reference: &Reference) -> Result<bool, StoreError> {
+        self.lookup(reference).await.map(|v| v.is_some())
     }
 }
 

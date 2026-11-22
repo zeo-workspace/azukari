@@ -55,7 +55,7 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
     };
     let logger = Logger::stderr(settings.log_level);
     let mode = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(mode) => mode,
+        Ok(invocation) => invocation.mode,
         Err(error) => {
             log_usage(&logger, &error);
             return ExitCode::from(2);
@@ -124,18 +124,20 @@ pub async fn run<S: SecretStore>(
     stdout: &mut dyn Write,
 ) -> Outcome {
     match mode {
-        Mode::Exec { fds, command } => {
-            match plan_exec(command, &fds, env, store, settings.timeout, logger).await {
-                Ok(plan) => Outcome::Exec(plan),
-                Err(_) => Outcome::Exit(2),
-            }
-        }
+        Mode::Exec {
+            names,
+            fds,
+            command,
+        } => match plan_exec(command, &names, &fds, env, store, settings.timeout, logger).await {
+            Ok(plan) => Outcome::Exec(plan),
+            Err(_) => Outcome::Exit(2),
+        },
         Mode::Headers(specs) => match render(&specs, store, settings.timeout, logger).await {
             Ok(object) => Outcome::Exit(write_out(stdout, &object, logger)),
             Err(_) => Outcome::Exit(2),
         },
-        Mode::Check { json, files } => {
-            let report = check(&files, &env, store, settings.timeout).await;
+        Mode::Check { json, names, files } => {
+            let report = check(&files, &names, &env, store, settings.timeout).await;
             let text = if json {
                 report.to_json()
             } else {
@@ -167,9 +169,10 @@ fn write_out(stdout: &mut dyn Write, bytes: &[u8], logger: &Logger) -> u8 {
 
 fn log_usage(logger: &Logger, error: &UsageError) {
     let detail = match error {
-        UsageError::UnknownOption(option) => json!(option),
+        UsageError::UnknownOption { arg }
+        | UsageError::BadName { arg }
+        | UsageError::DuplicateName { arg } => json!(arg),
         UsageError::MissingValue(option) => json!(option),
-        UsageError::BadFdName(name) => json!(name),
         UsageError::BadSetting { name, reason } => json!(format!("{name}: {reason}")),
         UsageError::NoCommand | UsageError::EmptyHeaders => json!(null),
     };

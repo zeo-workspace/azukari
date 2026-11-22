@@ -53,6 +53,7 @@ pub enum Reason {
     NotFound,
     Store(StoreError),
     Timeout,
+    EmptyOrLocked,
 }
 
 impl Reason {
@@ -61,13 +62,14 @@ impl Reason {
             Self::NotFound => "not_found",
             Self::Store(error) => error.code(),
             Self::Timeout => "timeout",
+            Self::EmptyOrLocked => "empty_or_locked",
         }
     }
 
     fn detail(&self) -> Option<&str> {
         match self {
             Self::Store(error) => error.detail(),
-            Self::NotFound | Self::Timeout => None,
+            Self::NotFound | Self::Timeout | Self::EmptyOrLocked => None,
         }
     }
 }
@@ -102,6 +104,15 @@ pub enum Failure {
     FdNotReference {
         var: String,
     },
+    NotSet {
+        var: String,
+    },
+    NotAReference {
+        var: String,
+    },
+    DuplicateEnv {
+        var: String,
+    },
 }
 
 impl Failure {
@@ -114,6 +125,9 @@ impl Failure {
             Self::NulInValue { .. } => "value_has_nul",
             Self::FdNotInEnv { .. } => "fd_not_in_env",
             Self::FdNotReference { .. } => "fd_not_a_reference",
+            Self::NotSet { .. } => "not_set",
+            Self::NotAReference { .. } => "not_a_reference",
+            Self::DuplicateEnv { .. } => "duplicate_env",
         }
     }
 
@@ -143,7 +157,11 @@ impl Failure {
                 "ref": reference.to_string(),
                 "reason": "the stored value holds a NUL byte, which no environment can carry",
             }),
-            Self::FdNotInEnv { var } | Self::FdNotReference { var } => json!({"var": var}),
+            Self::FdNotInEnv { var }
+            | Self::FdNotReference { var }
+            | Self::NotSet { var }
+            | Self::NotAReference { var }
+            | Self::DuplicateEnv { var } => json!({"var": var}),
         };
         logger.log(Level::Error, self.code(), fields);
     }
@@ -195,6 +213,7 @@ pub fn env_reference(var: &str, value: &OsString) -> Result<Option<Reference>, F
 
 pub async fn plan_exec<S: SecretStore>(
     command: Vec<OsString>,
+    _names: &[OsString],
     fds: &[OsString],
     env: Vec<(OsString, OsString)>,
     store: &S,

@@ -54,6 +54,15 @@ pub fn exit_code_for(error: &std::io::Error) -> u8 {
     }
 }
 
+/// Red stub.
+pub fn exec_failure_reason(error: &std::io::Error) -> &'static str {
+    if error.kind() == ErrorKind::NotFound {
+        "not_found"
+    } else {
+        "not_executable"
+    }
+}
+
 /// Replaces the process with the planned command. Returns only on failure, with the
 /// exit code to use.
 pub fn hand_over(plan: ExecPlan, logger: &Logger) -> u8 {

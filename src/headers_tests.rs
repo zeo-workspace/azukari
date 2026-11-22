@@ -11,6 +11,7 @@ fn store() -> InMemorySecretStore {
         .with_value("org", "id", b"fixture-org")
         .with_value("bad", "crlf", b"x\r\nInjected: 1")
         .with_value("bad", "binary", b"\xff\xfe")
+        .with_value("empty", "value", b"")
 }
 
 fn render_specs(specs: &[&str]) -> (Result<Value, HeaderFailure>, String) {
@@ -105,7 +106,8 @@ fn an_unresolved_reference_fails_closed() {
         matches!(result, Err(HeaderFailure::Unresolved { .. })),
         "{result:?}"
     );
-    assert!(log.contains("secret://github/missing"), "{log}");
+    assert!(log.contains("secret://github/<sha256:"), "{log}");
+    assert!(!log.contains("github/missing"), "redacted: {log}");
 }
 
 #[test]
@@ -152,5 +154,20 @@ fn header_failure_codes_are_stable() {
     assert_eq!(
         HeaderFailure::Duplicate { name: "X".into() }.code(),
         "header_duplicate"
+    );
+}
+
+#[test]
+fn an_empty_value_fails_closed() {
+    let (result, _) = render_specs(&["Authorization=Bearer secret://empty/value"]);
+    assert!(
+        matches!(
+            result,
+            Err(HeaderFailure::Unresolved {
+                reason: Reason::EmptyOrLocked,
+                ..
+            })
+        ),
+        "{result:?}"
     );
 }

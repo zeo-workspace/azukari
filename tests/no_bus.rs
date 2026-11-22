@@ -32,7 +32,7 @@ fn an_absent_bus_fails_closed_with_exit_2() {
     let started = Instant::now();
     let output = common::command(AZUKARI)
         .env("FIGMA_API_KEY", "secret://figma/api-key")
-        .args(["--", "sh", "-c", "echo ran"])
+        .args(["--env", "FIGMA_API_KEY", "--", "sh", "-c", "echo ran"])
         .output();
     let output = match output {
         Ok(output) => output,
@@ -41,7 +41,7 @@ fn an_absent_bus_fails_closed_with_exit_2() {
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "", "the command must not run");
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("secret://figma/api-key"), "{stderr}");
+    assert!(stderr.contains("secret://figma/<sha256:"), "{stderr}");
     assert!(stderr.contains("unavailable"), "{stderr}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
@@ -73,7 +73,7 @@ fn a_bus_that_never_answers_times_out() {
         )
         .env("AZUKARI_TIMEOUT", "0.5")
         .env("FIGMA_API_KEY", "secret://figma/api-key")
-        .args(["--", "sh", "-c", "echo ran"])
+        .args(["--env", "FIGMA_API_KEY", "--", "sh", "-c", "echo ran"])
         .output();
     let output = match output {
         Ok(output) => output,

@@ -14,4 +14,7 @@ pub fn store() -> InMemorySecretStore {
         .with_value("nul", "value", b"a\0b")
         .with_locked("wallet", "locked")
         .with_hang("slow", "item")
+        .with_ambiguous("dup", "item", 2)
+        // Over MAX_ARG_STRLEN (128 KiB): execve refuses it with E2BIG.
+        .with_value("big", "value", &[b'a'; 200_000])
 }

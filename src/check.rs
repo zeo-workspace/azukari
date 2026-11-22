@@ -79,6 +79,7 @@ enum Found {
 
 pub async fn check<S: SecretStore>(
     files: &[PathBuf],
+    _names: &[OsString],
     env: &[(OsString, OsString)],
     store: &S,
     timeout: Duration,
@@ -131,7 +132,7 @@ pub async fn check<S: SecretStore>(
 fn reason_detail(reason: &Reason) -> Option<String> {
     match reason {
         Reason::Store(error) => error.detail().map(str::to_owned),
-        Reason::NotFound | Reason::Timeout => None,
+        Reason::NotFound | Reason::Timeout | Reason::EmptyOrLocked => None,
     }
 }
 

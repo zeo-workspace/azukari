@@ -59,6 +59,23 @@ fn an_inherited_fd_survives_exec_and_avoids_stdio() {
 }
 
 #[test]
+fn a_memfd_is_rewound_for_a_child_reading_the_fd_directly() {
+    // Review L7: a child that reads fd N instead of reopening /proc/self/fd/N shares
+    // the file offset; left at EOF it would read nothing.
+    use std::io::Read;
+    let fd = match sealed_memfd("TEST", b"fixture-offset") {
+        Ok(fd) => fd,
+        Err(error) => panic!("{error}"),
+    };
+    let mut file = std::fs::File::from(fd);
+    let mut read = Vec::new();
+    if let Err(error) = file.read_to_end(&mut read) {
+        panic!("{error}");
+    }
+    assert_eq!(read, b"fixture-offset");
+}
+
+#[test]
 fn exit_codes_follow_the_shell_convention() {
     assert_eq!(
         exit_code_for(&std::io::Error::from(ErrorKind::NotFound)),
@@ -69,4 +86,18 @@ fn exit_codes_follow_the_shell_convention() {
         126
     );
     assert_eq!(exit_code_for(&std::io::Error::other("x")), 126);
+}
+
+#[test]
+fn exec_failures_name_their_real_reason() {
+    // Review L8: "not executable" for E2BIG sends the operator after the wrong thing.
+    let reason = |kind| exec_failure_reason(&std::io::Error::from(kind));
+    assert_eq!(reason(ErrorKind::NotFound), "not_found");
+    assert_eq!(reason(ErrorKind::PermissionDenied), "not_executable");
+    assert_eq!(reason(ErrorKind::ArgumentListTooLong), "too_big");
+    assert_eq!(reason(ErrorKind::OutOfMemory), "out_of_memory");
+    assert_eq!(
+        exec_failure_reason(&std::io::Error::from_raw_os_error(40)),
+        "exec_failed"
+    );
 }

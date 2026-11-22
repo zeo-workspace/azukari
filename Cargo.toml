@@ -28,14 +28,16 @@ oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "nativ
 tokio = { version = "1.54", default-features = false, features = ["rt", "time", "sync"] }
 zeroize = "1.9"
 # memfd_create + seals for `--fd` (R8), and fd flags.
-rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 serde_json = "1"
 
 [dev-dependencies]
-# The leak tests compare a probe's sha256 of what it received with the expected
-# value's. sha2 is already in oo7's dependency graph (native_crypto).
-sha2 = "0.11"
+# The fake Secret Service in tests/fake speaks the encrypted session with oo7's own
+# key exchange and AES, which oo7 exposes only under `unstable`. Dev-only: the
+# release build does not see the feature (resolver 3).
+oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto", "unstable"] }
 # The fake Secret Service in tests/fake: the same zbus oo7 already links, with the
 # server half (`#[interface]`) and Tokio. No crate is added to the lockfile.
 zbus = { version = "6", default-features = false, features = ["tokio", "service"] }

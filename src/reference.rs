@@ -82,6 +82,11 @@ impl Reference {
     pub fn account(&self) -> &str {
         &self.account
     }
+
+    /// Red stub.
+    pub fn redacted(&self) -> String {
+        self.to_string()
+    }
 }
 
 /// The canonical spelling: lower-case `secret://`, every byte outside the character

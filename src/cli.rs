@@ -20,12 +20,14 @@ const MAX_TIMEOUT_SECS: f64 = 300.0;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mode {
     Exec {
+        names: Vec<OsString>,
         fds: Vec<OsString>,
         command: Vec<OsString>,
     },
     Headers(Vec<OsString>),
     Check {
         json: bool,
+        names: Vec<OsString>,
         files: Vec<PathBuf>,
     },
     Help,
@@ -35,10 +37,17 @@ pub enum Mode {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum UsageError {
     NoCommand,
-    UnknownOption(String),
+    UnknownOption {
+        arg: usize,
+    },
     MissingValue(&'static str),
     EmptyHeaders,
-    BadFdName(String),
+    BadName {
+        arg: usize,
+    },
+    DuplicateName {
+        arg: usize,
+    },
     BadSetting {
         name: &'static str,
         reason: &'static str,
@@ -49,10 +58,11 @@ impl UsageError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NoCommand => "no_command",
-            Self::UnknownOption(_) => "unknown_option",
+            Self::UnknownOption { .. } => "unknown_option",
             Self::MissingValue(_) => "missing_value",
             Self::EmptyHeaders => "no_headers",
-            Self::BadFdName(_) => "bad_fd_name",
+            Self::BadName { .. } => "bad_name",
+            Self::DuplicateName { .. } => "duplicate_name",
             Self::BadSetting { .. } => "bad_setting",
         }
     }
@@ -62,9 +72,24 @@ impl UsageError {
 pub struct Settings {
     pub timeout: Duration,
     pub log_level: Level,
+    pub allow_plain_session: bool,
 }
 
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageError> {
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Invocation {
+    pub mode: Mode,
+    pub allow_plain_session: bool,
+}
+
+/// Red stub wrapper.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, UsageError> {
+    parse_old(args).map(|mode| Invocation {
+        mode,
+        allow_plain_session: false,
+    })
+}
+
+fn parse_old(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageError> {
     let mut args = args.into_iter().peekable();
     if args.peek().is_some_and(|first| first == "check") {
         args.next();
@@ -94,7 +119,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageErro
             _ if text.starts_with("--fd=") => {
                 fds.push(fd_name(OsString::from(&text["--fd=".len()..]))?);
             }
-            _ if text.starts_with('-') => return Err(UsageError::UnknownOption(text.to_owned())),
+            _ if text.starts_with('-') => return Err(UsageError::UnknownOption { arg: 0 }),
             _ => return exec_mode(fds, std::iter::once(arg).chain(args).collect()),
         }
     }
@@ -105,7 +130,11 @@ fn exec_mode(fds: Vec<OsString>, command: Vec<OsString>) -> Result<Mode, UsageEr
     if command.is_empty() {
         return Err(UsageError::NoCommand);
     }
-    Ok(Mode::Exec { fds, command })
+    Ok(Mode::Exec {
+        names: vec![],
+        fds,
+        command,
+    })
 }
 
 fn parse_check(args: impl Iterator<Item = OsString>) -> Result<Mode, UsageError> {
@@ -117,12 +146,16 @@ fn parse_check(args: impl Iterator<Item = OsString>) -> Result<Mode, UsageError>
             Some("--") if !options_done => options_done = true,
             Some("--json") if !options_done => json = true,
             Some(text) if !options_done && text.starts_with('-') => {
-                return Err(UsageError::UnknownOption(text.to_owned()));
+                return Err(UsageError::UnknownOption { arg: 0 });
             }
             _ => files.push(PathBuf::from(arg)),
         }
     }
-    Ok(Mode::Check { json, files })
+    Ok(Mode::Check {
+        json,
+        names: vec![],
+        files,
+    })
 }
 
 /// `--fd NAME` names an environment variable, so it follows POSIX's portable names.
@@ -137,7 +170,8 @@ fn fd_name(name: OsString) -> Result<OsString, UsageError> {
     if valid {
         Ok(name)
     } else {
-        Err(UsageError::BadFdName(name.to_string_lossy().into_owned()))
+        let _ = name;
+        Err(UsageError::BadName { arg: 0 })
     }
 }
 
@@ -159,7 +193,11 @@ pub fn settings_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Settings,
                 reason: "expected off, error, warn, info or debug",
             })?,
     };
-    Ok(Settings { timeout, log_level })
+    Ok(Settings {
+        timeout,
+        log_level,
+        allow_plain_session: false,
+    })
 }
 
 fn parse_timeout(raw: &std::ffi::OsStr) -> Result<Duration, UsageError> {

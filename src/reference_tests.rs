@@ -22,8 +22,13 @@ fn parses_service_and_account() {
 }
 
 #[test]
-fn keyring_scheme_is_an_alias() {
-    assert_eq!(ok("keyring://figma/api-key"), ok("secret://figma/api-key"));
+fn keyring_is_not_a_scheme_of_ours() {
+    // Dropped (review H2/I): vaultexec uses keyring://, and every scheme we claim is one
+    // more chance that an unrelated inherited value looks like ours.
+    assert_eq!(
+        parse("keyring://figma/api-key"),
+        Err(RefError::NotAReference)
+    );
 }
 
 #[test]
@@ -31,7 +36,7 @@ fn scheme_is_case_insensitive() {
     // RFC 3986 §3.1: schemes compare case-insensitively. Treating SECRET:// as a
     // literal would start a server with a reference for a key (R4).
     assert_eq!(ok("SECRET://figma/api-key"), ok("secret://figma/api-key"));
-    assert_eq!(ok("Keyring://figma/api-key"), ok("secret://figma/api-key"));
+    assert_eq!(ok("Secret://figma/api-key"), ok("secret://figma/api-key"));
 }
 
 #[test]
@@ -50,9 +55,33 @@ fn percent_escapes_are_decoded() {
 
 #[test]
 fn display_is_canonical_and_round_trips() {
-    let reference = ok("KEYRING://my%20service/a%2fb");
+    let reference = ok("SECRET://my%20service/a%2fb");
     assert_eq!(reference.to_string(), "secret://my%20service/a%2Fb");
     assert_eq!(ok(&reference.to_string()), reference);
+}
+
+#[test]
+fn redacted_shows_the_service_and_a_hash_of_the_account() {
+    // A token pasted as the account is a valid reference too: logs carry only a short
+    // hash of it (review L5). sha256("api-key") starts with these eight hex digits.
+    let reference = ok("secret://figma/api-key");
+    let shown = reference.redacted();
+    assert_eq!(
+        shown,
+        format!("secret://figma/<sha256:{}>", &sha256_hex(b"api-key")[..8])
+    );
+    assert!(!shown.contains("api-key"));
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 #[test]
@@ -158,9 +187,10 @@ fn parse_bytes_rejects_raw_non_utf8() {
 }
 
 #[test]
-fn scheme_len_detects_both_schemes() {
+fn scheme_len_detects_the_scheme() {
     assert_eq!(scheme_len(b"secret://x/y"), Some(9));
-    assert_eq!(scheme_len(b"KEYRING://x/y"), Some(10));
+    assert_eq!(scheme_len(b"SECRET://x/y"), Some(9));
+    assert_eq!(scheme_len(b"keyring://x/y"), None);
     assert_eq!(scheme_len(b"secret:/x/y"), None);
     assert_eq!(scheme_len(b" secret://x/y"), None);
 }
@@ -168,19 +198,21 @@ fn scheme_len_detects_both_schemes() {
 #[test]
 fn contains_scheme_finds_it_anywhere() {
     assert!(contains_scheme(b"--figma-api-key=secret://figma/api-key"));
-    assert!(contains_scheme(b"Bearer KEYRING://a/b"));
+    assert!(contains_scheme(b"Bearer SECRET://a/b"));
+    assert!(!contains_scheme(b"Bearer keyring://a/b"));
     assert!(!contains_scheme(b"--figma-api-key=figd_literal"));
     assert!(!contains_scheme(b"secret:/"));
 }
 
 #[test]
 fn scan_finds_references_inside_json() {
-    let text = r#"{"env": {"A": "secret://figma/api-key", "B": "keyring://gh/pat"}}"#;
+    let text =
+        r#"{"env": {"A": "secret://figma/api-key", "B": "secret://gh/pat", "C": "keyring://x/y"}}"#;
     let found = scan(text);
     assert_eq!(found.len(), 2);
     assert_eq!(&text[found[0].range.clone()], "secret://figma/api-key");
     assert_eq!(found[0].parsed, Ok(ok("secret://figma/api-key")));
-    assert_eq!(&text[found[1].range.clone()], "keyring://gh/pat");
+    assert_eq!(&text[found[1].range.clone()], "secret://gh/pat");
 }
 
 #[test]

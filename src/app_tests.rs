@@ -26,12 +26,20 @@ impl SecretStore for DropProbe {
     ) -> impl std::future::Future<Output = Result<Option<SecretValue>, StoreError>> {
         std::future::ready(Ok(None))
     }
+
+    fn probe(
+        &self,
+        _reference: &Reference,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> {
+        std::future::ready(Ok(false))
+    }
 }
 
 fn settings() -> Settings {
     Settings {
         timeout: Duration::from_millis(200),
         log_level: Level::Debug,
+        allow_plain_session: false,
     }
 }
 
@@ -44,6 +52,7 @@ fn the_store_is_dropped_inside_the_runtime() {
     let outcome = execute(
         Mode::Check {
             json: true,
+            names: vec![],
             files: vec![],
         },
         vec![],
@@ -66,6 +75,7 @@ fn an_exec_plan_comes_back_without_running_anything() {
     let mut stdout = Vec::new();
     let outcome = execute(
         Mode::Exec {
+            names: vec![],
             fds: vec![],
             command: vec!["server".into()],
         },
