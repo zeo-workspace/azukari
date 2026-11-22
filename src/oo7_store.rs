@@ -1,29 +1,43 @@
 //! The Secret Service, through oo7 (the crate Zed's credential provider uses).
 //!
-//! Items are found by the attributes `service` and `account` across every collection,
-//! which is what `secret-tool lookup service S account A` does (R12). azukari never
-//! prompts: a locked item is an error, so a launch cannot wait on a dialog nobody sees.
+//! - Items are found by the attributes `service` and `account` in every collection,
+//!   which is what `secret-tool lookup service S account A` does (R12). A collection
+//!   that cannot be searched is skipped rather than allowed to hide an item in another
+//!   (review M3); oo7 exposes the one-call Service-level `SearchItems` only under its
+//!   `unstable` feature, which a release should not depend on.
+//! - Exactly one item must match: two are ambiguous and fail (operator, 2026-11-22).
+//! - The session is encrypted (DH): a plain one puts the value on the bus in clear,
+//!   where a same-uid `dbus-monitor` sees it. Plain only with `--allow-plain-session`,
+//!   logged at warn (review M2). ksecretd and secret-tool use DH by default.
+//! - azukari never prompts: a locked item is an error, so a launch cannot wait on a
+//!   dialog nobody sees.
 
+use crate::log::{Level, Logger};
 use crate::reference::Reference;
 use crate::store::{SecretStore, SecretValue, StoreError};
-use oo7::dbus::{Error as DbusError, ServiceError};
+use oo7::dbus::{Error as DbusError, Item, ServiceError};
+use serde_json::json;
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
-/// Connects on the first lookup, so a command whose environment holds no reference
-/// never touches D-Bus (R5).
+/// Connects on the first lookup, so a command that names no reference never touches
+/// D-Bus (R5).
 #[derive(Debug)]
 pub struct Oo7Store {
     method_timeout: Duration,
+    allow_plain_session: bool,
+    logger: Logger,
     service: OnceCell<oo7::dbus::Service>,
 }
 
 impl Oo7Store {
     /// `method_timeout` bounds every D-Bus call at the connection; the resolver bounds
     /// each whole lookup on top of it (R11). oo7's own default is 30 s.
-    pub fn new(method_timeout: Duration) -> Self {
+    pub fn new(method_timeout: Duration, allow_plain_session: bool, log_level: Level) -> Self {
         Self {
             method_timeout,
+            allow_plain_session,
+            logger: Logger::stderr(log_level),
             service: OnceCell::new(),
         }
     }
@@ -36,49 +50,92 @@ impl Oo7Store {
                     .build()
                     .await
                     .map_err(|error| StoreError::Unavailable(error.to_string()))?;
-                // Encrypted session first, plain as a fallback, as oo7's `Service::new`.
-                oo7::dbus::Service::new_with_connection(&connection)
-                    .await
-                    .map_err(|error| unavailable_or_failed(&error))
+                match oo7::dbus::Service::encrypted_with_connection(&connection).await {
+                    Ok(service) => Ok(service),
+                    Err(error) if refused_by_the_provider(&error) => {
+                        if !self.allow_plain_session {
+                            return Err(StoreError::EncryptionRefused);
+                        }
+                        self.logger.log(
+                            Level::Warn,
+                            "plain_session",
+                            json!({"detail": "the Secret Service refused an encrypted session; values cross the bus in clear"}),
+                        );
+                        oo7::dbus::Service::plain_with_connection(&connection)
+                            .await
+                            .map_err(|error| unavailable_or_failed(&error))
+                    }
+                    Err(error) => Err(unavailable_or_failed(&error)),
+                }
             })
             .await
     }
-}
 
-impl SecretStore for Oo7Store {
-    async fn lookup(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
+    /// The one item matching `reference`, and whether it is locked.
+    async fn find(&self, reference: &Reference) -> Result<Option<(Item, bool)>, StoreError> {
         let service = self.service().await?;
         let attributes = [
             ("service", reference.service()),
             ("account", reference.account()),
         ];
         let collections = service.collections().await.map_err(|e| map_error(&e))?;
-        let mut locked = false;
+        let mut matches = Vec::new();
+        let mut skipped: Option<StoreError> = None;
         for collection in collections {
-            let items = collection
-                .search_items(&attributes)
-                .await
-                .map_err(|e| map_error(&e))?;
-            for item in items {
-                if item.is_locked().await.map_err(|e| map_error(&e))? {
-                    locked = true;
-                    continue;
+            match collection.search_items(&attributes).await {
+                Ok(items) => matches.extend(items),
+                Err(error) => {
+                    skipped.get_or_insert(map_error(&error));
                 }
-                let secret = item.secret().await.map_err(|e| map_error(&e))?;
-                return Ok(Some(SecretValue::new(secret.as_bytes().to_vec())));
             }
         }
-        if locked {
-            Err(StoreError::Locked)
-        } else {
-            Ok(None)
+        if matches.len() > 1 {
+            return Err(StoreError::Ambiguous(matches.len()));
+        }
+        let Some(item) = matches.pop() else {
+            // Not found here, but a collection could not be searched: the item may be
+            // in it. Fail closed with what that collection said.
+            return match skipped {
+                Some(error) => Err(error),
+                None => Ok(None),
+            };
+        };
+        let locked = item.is_locked().await.map_err(|e| map_error(&e))?;
+        Ok(Some((item, locked)))
+    }
+}
+
+impl SecretStore for Oo7Store {
+    async fn lookup(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
+        match self.find(reference).await? {
+            None => Ok(None),
+            Some((_, true)) => Err(StoreError::Locked),
+            Some((item, false)) => {
+                let secret = item.secret().await.map_err(|e| map_error(&e))?;
+                Ok(Some(SecretValue::new(secret.as_bytes().to_vec())))
+            }
         }
     }
 
-    /// Red stub: reads the value.
     async fn probe(&self, reference: &Reference) -> Result<bool, StoreError> {
-        self.lookup(reference).await.map(|v| v.is_some())
+        match self.find(reference).await? {
+            None => Ok(false),
+            Some((_, true)) => Err(StoreError::Locked),
+            Some((_, false)) => Ok(true),
+        }
     }
+}
+
+/// The provider answered the encrypted `OpenSession` with a method error: it does not
+/// offer the algorithm. The same test oo7's `Service::new` uses to fall back.
+fn refused_by_the_provider(error: &DbusError) -> bool {
+    matches!(
+        error,
+        DbusError::ZBus(oo7::zbus::Error::MethodError(..) | oo7::zbus::Error::FDO(_))
+            | DbusError::Service(ServiceError::ZBus(
+                oo7::zbus::Error::MethodError(..) | oo7::zbus::Error::FDO(_)
+            ))
+    )
 }
 
 fn map_error(error: &DbusError) -> StoreError {

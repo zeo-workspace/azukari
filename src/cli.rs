@@ -1,12 +1,15 @@
-//! Arguments and settings. Hand-written: five modes and two options do not need a
+//! Arguments and settings. Hand-written: four modes and three options do not need a
 //! parser crate.
 //!
 //! ```text
-//! azukari [--fd NAME]... [--] COMMAND [ARG]...
-//! azukari --headers NAME=VALUE...
-//! azukari check [--json] [FILE]...
+//! azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
+//! azukari [--allow-plain-session] --headers NAME=VALUE...
+//! azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
 //! azukari --help | --version
 //! ```
+//!
+//! Errors name an argument by its position, never by its text: a token pasted where an
+//! option was expected would otherwise be copied into the MCP client's log (review L4).
 
 use crate::log::Level;
 use std::ffi::OsString;
@@ -19,6 +22,8 @@ const MAX_TIMEOUT_SECS: f64 = 300.0;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mode {
+    /// `names` are `--env` variables, resolved into the environment; `fds` are `--fd`
+    /// variables, resolved into a memfd. Nothing else is resolved (review H2).
     Exec {
         names: Vec<OsString>,
         fds: Vec<OsString>,
@@ -34,6 +39,7 @@ pub enum Mode {
     Version,
 }
 
+/// `arg` counts like argv: 1 is the first argument after the program name.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum UsageError {
     NoCommand,
@@ -72,6 +78,7 @@ impl UsageError {
 pub struct Settings {
     pub timeout: Duration,
     pub log_level: Level,
+    /// From `--allow-plain-session`; the environment never sets it.
     pub allow_plain_session: bool,
 }
 
@@ -81,98 +88,171 @@ pub struct Invocation {
     pub allow_plain_session: bool,
 }
 
-/// Red stub wrapper.
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, UsageError> {
-    parse_old(args).map(|mode| Invocation {
-        mode,
-        allow_plain_session: false,
-    })
+/// The names given with `--env` and `--fd`, each at most once across both.
+#[derive(Default)]
+struct Names {
+    env: Vec<OsString>,
+    fds: Vec<OsString>,
 }
 
-fn parse_old(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageError> {
-    let mut args = args.into_iter().peekable();
-    if args.peek().is_some_and(|first| first == "check") {
+impl Names {
+    fn add(&mut self, fd: bool, name: OsString, arg: usize) -> Result<(), UsageError> {
+        if !is_env_name(&name) {
+            return Err(UsageError::BadName { arg });
+        }
+        if self.env.contains(&name) || self.fds.contains(&name) {
+            return Err(UsageError::DuplicateName { arg });
+        }
+        if fd {
+            self.fds.push(name);
+        } else {
+            self.env.push(name);
+        }
+        Ok(())
+    }
+}
+
+/// `--env NAME`, `--env=NAME`, `--fd NAME`, `--fd=NAME`: whether `text` is one of them,
+/// and its inline value. `Some((fd, None))` takes the value from the next argument.
+fn name_option(text: &str) -> Option<(bool, Option<&str>)> {
+    match text {
+        "--env" => Some((false, None)),
+        "--fd" => Some((true, None)),
+        _ => text
+            .strip_prefix("--env=")
+            .map(|v| (false, Some(v)))
+            .or_else(|| text.strip_prefix("--fd=").map(|v| (true, Some(v)))),
+    }
+}
+
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, UsageError> {
+    let mut args = args
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| (i + 1, a))
+        .peekable();
+    if args.peek().is_some_and(|(_, first)| first == "check") {
         args.next();
         return parse_check(args);
     }
-    let mut fds = Vec::new();
-    while let Some(arg) = args.next() {
-        let Some(text) = arg.to_str() else {
+    let mut names = Names::default();
+    let mut allow_plain_session = false;
+    let done = |mode| {
+        Ok(Invocation {
+            mode,
+            allow_plain_session: false,
+        })
+    };
+    while let Some((arg, value)) = args.next() {
+        let Some(text) = value.to_str() else {
             // Not UTF-8, so not one of ours: it starts the command.
-            return exec_mode(fds, std::iter::once(arg).chain(args).collect());
+            let command = std::iter::once(value).chain(args.map(|(_, a)| a)).collect();
+            return exec_mode(names, command, allow_plain_session);
         };
+        if let Some((fd, inline)) = name_option(text) {
+            let option = if fd { "--fd" } else { "--env" };
+            let (name, at) = match inline {
+                Some(name) => (OsString::from(name), arg),
+                None => match args.next() {
+                    Some((at, name)) => (name, at),
+                    None => return Err(UsageError::MissingValue(option)),
+                },
+            };
+            names.add(fd, name, at)?;
+            continue;
+        }
         match text {
-            "--" => return exec_mode(fds, args.collect()),
-            "-h" | "--help" => return Ok(Mode::Help),
-            "-V" | "--version" => return Ok(Mode::Version),
+            "--" => return exec_mode(names, args.map(|(_, a)| a).collect(), allow_plain_session),
+            "-h" | "--help" => return done(Mode::Help),
+            "-V" | "--version" => return done(Mode::Version),
+            "--allow-plain-session" => allow_plain_session = true,
             "--headers" => {
-                let specs: Vec<OsString> = args.collect();
+                let specs: Vec<OsString> = args.map(|(_, a)| a).collect();
                 if specs.is_empty() {
                     return Err(UsageError::EmptyHeaders);
                 }
-                return Ok(Mode::Headers(specs));
+                return Ok(Invocation {
+                    mode: Mode::Headers(specs),
+                    allow_plain_session,
+                });
             }
-            "--fd" => {
-                let name = args.next().ok_or(UsageError::MissingValue("--fd"))?;
-                fds.push(fd_name(name)?);
+            _ if text.starts_with('-') => return Err(UsageError::UnknownOption { arg }),
+            _ => {
+                let command = std::iter::once(value).chain(args.map(|(_, a)| a)).collect();
+                return exec_mode(names, command, allow_plain_session);
             }
-            _ if text.starts_with("--fd=") => {
-                fds.push(fd_name(OsString::from(&text["--fd=".len()..]))?);
-            }
-            _ if text.starts_with('-') => return Err(UsageError::UnknownOption { arg: 0 }),
-            _ => return exec_mode(fds, std::iter::once(arg).chain(args).collect()),
         }
     }
     Err(UsageError::NoCommand)
 }
 
-fn exec_mode(fds: Vec<OsString>, command: Vec<OsString>) -> Result<Mode, UsageError> {
+fn exec_mode(
+    names: Names,
+    command: Vec<OsString>,
+    allow_plain_session: bool,
+) -> Result<Invocation, UsageError> {
     if command.is_empty() {
         return Err(UsageError::NoCommand);
     }
-    Ok(Mode::Exec {
-        names: vec![],
-        fds,
-        command,
+    Ok(Invocation {
+        mode: Mode::Exec {
+            names: names.env,
+            fds: names.fds,
+            command,
+        },
+        allow_plain_session,
     })
 }
 
-fn parse_check(args: impl Iterator<Item = OsString>) -> Result<Mode, UsageError> {
+fn parse_check(
+    mut args: impl Iterator<Item = (usize, OsString)>,
+) -> Result<Invocation, UsageError> {
     let mut json = false;
+    let mut allow_plain_session = false;
+    let mut names = Names::default();
     let mut files = Vec::new();
     let mut options_done = false;
-    for arg in args {
-        match arg.to_str() {
-            Some("--") if !options_done => options_done = true,
-            Some("--json") if !options_done => json = true,
-            Some(text) if !options_done && text.starts_with('-') => {
-                return Err(UsageError::UnknownOption { arg: 0 });
+    while let Some((arg, value)) = args.next() {
+        let text = if options_done { None } else { value.to_str() };
+        match text {
+            Some("--") => options_done = true,
+            Some("--json") => json = true,
+            Some("--allow-plain-session") => allow_plain_session = true,
+            Some(option) if name_option(option).is_some_and(|(fd, _)| !fd) => {
+                let (name, at) =
+                    if let Some(name) = name_option(option).and_then(|(_, inline)| inline) {
+                        (OsString::from(name), arg)
+                    } else {
+                        let (at, name) = args.next().ok_or(UsageError::MissingValue("--env"))?;
+                        (name, at)
+                    };
+                names.add(false, name, at)?;
             }
-            _ => files.push(PathBuf::from(arg)),
+            Some(option) if option.starts_with('-') => {
+                return Err(UsageError::UnknownOption { arg });
+            }
+            _ => files.push(PathBuf::from(value)),
         }
     }
-    Ok(Mode::Check {
-        json,
-        names: vec![],
-        files,
+    Ok(Invocation {
+        mode: Mode::Check {
+            json,
+            names: names.env,
+            files,
+        },
+        allow_plain_session,
     })
 }
 
-/// `--fd NAME` names an environment variable, so it follows POSIX's portable names.
-fn fd_name(name: OsString) -> Result<OsString, UsageError> {
-    let valid = name.to_str().is_some_and(|text| {
+/// POSIX's portable environment variable names: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_env_name(name: &OsString) -> bool {
+    name.to_str().is_some_and(|text| {
         let mut bytes = text.bytes();
         bytes
             .next()
             .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
             && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    });
-    if valid {
-        Ok(name)
-    } else {
-        let _ = name;
-        Err(UsageError::BadName { arg: 0 })
-    }
+    })
 }
 
 /// Reads `AZUKARI_TIMEOUT` (seconds, decimals allowed) and `AZUKARI_LOG`. A value that

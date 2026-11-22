@@ -66,7 +66,7 @@ impl HeaderFailure {
                 name,
                 reference,
                 reason,
-            } => json!({"header": name, "ref": reference.to_string(), "reason": reason.code()}),
+            } => json!({"header": name, "ref": reference.redacted(), "reason": reason.code()}),
             Self::BadValue { name } => json!({
                 "header": name,
                 "reason": "a header value must be text without control characters",
@@ -114,7 +114,7 @@ async fn render_inner<S: SecretStore>(
             logger.log(
                 Level::Info,
                 "resolve",
-                json!({"ref": reference.to_string(), "ok": result.is_ok(), "ms": elapsed_ms(started)}),
+                json!({"ref": reference.redacted(), "ok": result.is_ok(), "ms": elapsed_ms(started)}),
             );
             let value = result.map_err(|reason| HeaderFailure::Unresolved {
                 name: spec.name.to_owned(),

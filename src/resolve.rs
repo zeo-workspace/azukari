@@ -1,5 +1,9 @@
-//! From azukari's own environment to an exec plan: refuse references in argv (R3),
-//! resolve every reference in env or fail closed (R4), bound each lookup (R11).
+//! From azukari's own environment to an exec plan. Only the variables named with
+//! `--env` / `--fd` are resolved (review H2): an MCP client passes its whole environment
+//! to every server it starts, so resolving everything would turn one ambient
+//! `secret://` reference into a secret in every wrapped server. References in argv are
+//! refused (R3); every named reference resolves or nothing starts (R4); each lookup is
+//! bounded (R11).
 
 use crate::log::{Level, Logger};
 use crate::reference::{self, RefError, Reference};
@@ -28,23 +32,12 @@ impl fmt::Debug for EnvEntry {
 
 /// Everything `exec` needs. `fds` are `--fd` variables: their value goes into a sealed
 /// memfd and the variable gets its `/proc/self/fd/N` path at exec time.
+#[derive(Debug)]
 pub struct ExecPlan {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, EnvEntry)>,
     pub fds: Vec<(OsString, SecretValue)>,
-}
-
-impl fmt::Debug for ExecPlan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let fds: Vec<&OsString> = self.fds.iter().map(|(name, _)| name).collect();
-        f.debug_struct("ExecPlan")
-            .field("program", &self.program)
-            .field("args", &self.args)
-            .field("env", &self.env)
-            .field("fds", &fds)
-            .finish()
-    }
 }
 
 /// Why a reference did not resolve.
@@ -53,6 +46,9 @@ pub enum Reason {
     NotFound,
     Store(StoreError),
     Timeout,
+    /// The store answered with an empty value. ksecretd 6.32 does that for an item of a
+    /// locked collection instead of `IsLocked` (measured 2026-11-22), and `is_locked` can
+    /// race with a lock; an empty key is never handed over.
     EmptyOrLocked,
 }
 
@@ -66,21 +62,42 @@ impl Reason {
         }
     }
 
-    fn detail(&self) -> Option<&str> {
+    pub fn detail(&self) -> Option<String> {
         match self {
             Self::Store(error) => error.detail(),
-            Self::NotFound | Self::Timeout | Self::EmptyOrLocked => None,
+            Self::EmptyOrLocked => {
+                Some("the store returned an empty value; its collection may be locked".into())
+            }
+            Self::NotFound | Self::Timeout => None,
+        }
+    }
+
+    /// The whole store is unusable, not just this item.
+    pub fn is_store_wide(&self) -> bool {
+        match self {
+            Self::Timeout => true,
+            Self::Store(error) => error.is_store_wide(),
+            Self::NotFound | Self::EmptyOrLocked => false,
         }
     }
 }
 
-/// Why the command will not be started. Each names a variable or a reference, never a
-/// value; a malformed or embedded reference is not echoed either, since it may be a
-/// literal key with a scheme pasted in front.
+/// Why the command will not be started. Each names a variable or a redacted reference,
+/// never a value; a malformed or embedded reference is not echoed either, since it may
+/// be a literal key with a scheme pasted in front.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Failure {
     ArgvReference {
         index: usize,
+    },
+    NotSet {
+        var: String,
+    },
+    NotAReference {
+        var: String,
+    },
+    DuplicateEnv {
+        var: String,
     },
     Malformed {
         var: String,
@@ -98,36 +115,19 @@ pub enum Failure {
         var: String,
         reference: Reference,
     },
-    FdNotInEnv {
-        var: String,
-    },
-    FdNotReference {
-        var: String,
-    },
-    NotSet {
-        var: String,
-    },
-    NotAReference {
-        var: String,
-    },
-    DuplicateEnv {
-        var: String,
-    },
 }
 
 impl Failure {
     pub fn code(&self) -> &'static str {
         match self {
             Self::ArgvReference { .. } => "reference_in_argv",
+            Self::NotSet { .. } => "not_set",
+            Self::NotAReference { .. } => "not_a_reference",
+            Self::DuplicateEnv { .. } => "duplicate_env",
             Self::Malformed { .. } => "malformed_reference",
             Self::Embedded { .. } => "embedded_reference",
             Self::Unresolved { .. } => "unresolved",
             Self::NulInValue { .. } => "value_has_nul",
-            Self::FdNotInEnv { .. } => "fd_not_in_env",
-            Self::FdNotReference { .. } => "fd_not_a_reference",
-            Self::NotSet { .. } => "not_set",
-            Self::NotAReference { .. } => "not_a_reference",
-            Self::DuplicateEnv { .. } => "duplicate_env",
         }
     }
 
@@ -135,8 +135,18 @@ impl Failure {
         let fields = match self {
             Self::ArgvReference { index } => json!({
                 "arg": index,
-                "hint": "a reference in argv is readable by every user through /proc; put it in env and let the command read the variable",
+                "hint": "a reference in argv is readable by every user through /proc; put it in env, name it with --env, and let the command read the variable",
             }),
+            Self::NotSet { var } => {
+                json!({"var": var, "hint": "the variable named by --env/--fd is not set"})
+            }
+            Self::NotAReference { var } => json!({
+                "var": var,
+                "hint": "a variable named by --env/--fd must hold exactly one secret:// reference",
+            }),
+            Self::DuplicateEnv { var } => {
+                json!({"var": var, "hint": "the variable appears twice in the environment"})
+            }
             Self::Malformed { var, error } => json!({"var": var, "reason": error.code()}),
             Self::Embedded { var } => json!({
                 "var": var,
@@ -148,26 +158,21 @@ impl Failure {
                 reason,
             } => json!({
                 "var": var,
-                "ref": reference.to_string(),
+                "ref": reference.redacted(),
                 "reason": reason.code(),
                 "detail": reason.detail(),
             }),
             Self::NulInValue { var, reference } => json!({
                 "var": var,
-                "ref": reference.to_string(),
-                "reason": "the stored value holds a NUL byte, which no environment can carry",
+                "ref": reference.redacted(),
+                "reason": "the stored value holds a NUL byte, which no environment can carry; use --fd",
             }),
-            Self::FdNotInEnv { var }
-            | Self::FdNotReference { var }
-            | Self::NotSet { var }
-            | Self::NotAReference { var }
-            | Self::DuplicateEnv { var } => json!({"var": var}),
         };
         logger.log(Level::Error, self.code(), fields);
     }
 }
 
-/// One lookup under `timeout`; "not found" becomes a reason, like the errors.
+/// One lookup under `timeout`; "not found" and an empty value become reasons too.
 pub async fn lookup<S: SecretStore>(
     store: &S,
     reference: &Reference,
@@ -177,11 +182,12 @@ pub async fn lookup<S: SecretStore>(
         Err(_) => Err(Reason::Timeout),
         Ok(Err(error)) => Err(Reason::Store(error)),
         Ok(Ok(None)) => Err(Reason::NotFound),
+        Ok(Ok(Some(value))) if value.is_empty() => Err(Reason::EmptyOrLocked),
         Ok(Ok(Some(value))) => Ok(value),
     }
 }
 
-/// Refuses any argument carrying a scheme, anywhere in it (`--key=secret://…` too).
+/// Refuses any argument carrying the scheme, anywhere in it (`--key=secret://…` too).
 pub fn refuse_argv_references(command: &[OsString]) -> Result<(), Failure> {
     match command
         .iter()
@@ -192,43 +198,50 @@ pub fn refuse_argv_references(command: &[OsString]) -> Result<(), Failure> {
     }
 }
 
-/// The reference an env value holds, if any. `Ok(None)` is a plain value.
-pub fn env_reference(var: &str, value: &OsString) -> Result<Option<Reference>, Failure> {
+/// The reference a named variable holds: exactly one reference, or a failure.
+pub fn named_reference(var: &str, value: &OsString) -> Result<Reference, Failure> {
     let bytes = value.as_bytes();
     if reference::scheme_len(bytes).is_some() {
-        return reference::parse_bytes(bytes)
-            .map(Some)
-            .map_err(|error| Failure::Malformed {
-                var: var.to_owned(),
-                error,
-            });
+        return reference::parse_bytes(bytes).map_err(|error| Failure::Malformed {
+            var: var.to_owned(),
+            error,
+        });
     }
     if reference::contains_scheme(bytes) {
         return Err(Failure::Embedded {
             var: var.to_owned(),
         });
     }
-    Ok(None)
+    Err(Failure::NotAReference {
+        var: var.to_owned(),
+    })
 }
 
 pub async fn plan_exec<S: SecretStore>(
     command: Vec<OsString>,
-    _names: &[OsString],
+    names: &[OsString],
     fds: &[OsString],
     env: Vec<(OsString, OsString)>,
     store: &S,
     timeout: Duration,
     logger: &Logger,
 ) -> Result<ExecPlan, Failure> {
-    let result = plan_inner(command, fds, env, store, timeout, logger).await;
+    let result = plan_inner(command, names, fds, env, store, timeout, logger).await;
     if let Err(failure) = &result {
         failure.log(logger);
     }
     result
 }
 
+enum Slot {
+    Plain(OsString),
+    Env(Reference),
+    Fd(Reference),
+}
+
 async fn plan_inner<S: SecretStore>(
     command: Vec<OsString>,
+    names: &[OsString],
     fds: &[OsString],
     env: Vec<(OsString, OsString)>,
     store: &S,
@@ -237,24 +250,51 @@ async fn plan_inner<S: SecretStore>(
 ) -> Result<ExecPlan, Failure> {
     refuse_argv_references(&command)?;
 
-    // Classify every variable before the first lookup, so a malformed reference fails
-    // without touching the store.
+    // Classify every variable before the first lookup, so a named variable that is
+    // missing, doubled or malformed fails without touching the store.
     let mut slots: Vec<(OsString, Slot)> = Vec::with_capacity(env.len());
+    let mut unnamed = Vec::new();
     for (name, value) in env {
-        let var = name.to_string_lossy().into_owned();
-        match env_reference(&var, &value)? {
-            Some(reference) => slots.push((name, Slot::Reference(reference))),
-            None if fds.contains(&name) => return Err(Failure::FdNotReference { var }),
-            None => slots.push((name, Slot::Plain(value))),
+        let var = || name.to_string_lossy().into_owned();
+        let as_fd = fds.contains(&name);
+        if !as_fd && !names.contains(&name) {
+            if reference::contains_scheme(value.as_bytes()) {
+                unnamed.push(var());
+            }
+            slots.push((name, Slot::Plain(value)));
+            continue;
         }
+        if slots.iter().any(|(seen, _)| *seen == name) {
+            return Err(Failure::DuplicateEnv { var: var() });
+        }
+        let reference = named_reference(&var(), &value)?;
+        let slot = if as_fd {
+            Slot::Fd(reference)
+        } else {
+            Slot::Env(reference)
+        };
+        slots.push((name, slot));
     }
-    if let Some(missing) = fds
+    if let Some(missing) = names
         .iter()
-        .find(|fd| !slots.iter().any(|(name, _)| name == *fd))
+        .chain(fds)
+        .find(|wanted| !slots.iter().any(|(name, _)| name == *wanted))
     {
-        return Err(Failure::FdNotInEnv {
+        return Err(Failure::NotSet {
             var: missing.to_string_lossy().into_owned(),
         });
+    }
+    if !unnamed.is_empty() {
+        // Left untouched: the server sees the literal reference, as it would without
+        // azukari. Named once, by variable only.
+        logger.log(
+            Level::Warn,
+            "unnamed_reference",
+            json!({
+                "vars": unnamed,
+                "hint": "not resolved: only variables named with --env or --fd are",
+            }),
+        );
     }
 
     let values = resolve_each_once(&slots, store, timeout, logger).await?;
@@ -262,23 +302,31 @@ async fn plan_inner<S: SecretStore>(
     let mut plan_env = Vec::with_capacity(slots.len());
     let mut plan_fds = Vec::new();
     for (name, slot) in slots {
-        match slot {
-            Slot::Plain(value) => plan_env.push((name, EnvEntry::Plain(value))),
-            Slot::Reference(reference) => {
-                let Some(value) = values.get(&reference).cloned() else {
-                    // resolve_each_once returned every reference or failed.
-                    return Err(Failure::Unresolved {
-                        var: name.to_string_lossy().into_owned(),
-                        reference,
-                        reason: Reason::NotFound,
-                    });
-                };
-                if fds.contains(&name) {
-                    plan_fds.push((name, value));
-                } else {
-                    plan_env.push((name, EnvEntry::Secret(value)));
-                }
+        let (reference, to_fd) = match slot {
+            Slot::Plain(value) => {
+                plan_env.push((name, EnvEntry::Plain(value)));
+                continue;
             }
+            Slot::Env(reference) => (reference, false),
+            Slot::Fd(reference) => (reference, true),
+        };
+        let var = name.to_string_lossy().into_owned();
+        let Some(value) = values.get(&reference).cloned() else {
+            // Unreachable: resolve_each_once returns every reference or fails. Fail
+            // closed anyway.
+            return Err(Failure::Unresolved {
+                var,
+                reference,
+                reason: Reason::NotFound,
+            });
+        };
+        if to_fd {
+            // A memfd carries any byte (review M5): DER and PKCS#12 keys hold NULs.
+            plan_fds.push((name, value));
+        } else if value.contains(&0) {
+            return Err(Failure::NulInValue { var, reference });
+        } else {
+            plan_env.push((name, EnvEntry::Secret(value)));
         }
     }
     let mut command = command.into_iter();
@@ -291,11 +339,6 @@ async fn plan_inner<S: SecretStore>(
     })
 }
 
-enum Slot {
-    Plain(OsString),
-    Reference(Reference),
-}
-
 /// Looks each distinct reference up once, in order of first use, stopping at the first
 /// failure: no partial start (R4), and no second five-second wait on a hung bus.
 async fn resolve_each_once<S: SecretStore>(
@@ -306,7 +349,7 @@ async fn resolve_each_once<S: SecretStore>(
 ) -> Result<BTreeMap<Reference, SecretValue>, Failure> {
     let mut values = BTreeMap::new();
     for (name, slot) in slots {
-        let Slot::Reference(reference) = slot else {
+        let (Slot::Env(reference) | Slot::Fd(reference)) = slot else {
             continue;
         };
         if values.contains_key(reference) {
@@ -318,25 +361,18 @@ async fn resolve_each_once<S: SecretStore>(
             Level::Info,
             "resolve",
             json!({
-                "ref": reference.to_string(),
+                "ref": reference.redacted(),
                 "ok": result.is_ok(),
                 "ms": elapsed_ms(started),
             }),
         );
-        let var = || name.to_string_lossy().into_owned();
         match result {
-            Ok(value) if value.contains(&0) => {
-                return Err(Failure::NulInValue {
-                    var: var(),
-                    reference: reference.clone(),
-                });
-            }
             Ok(value) => {
                 values.insert(reference.clone(), value);
             }
             Err(reason) => {
                 return Err(Failure::Unresolved {
-                    var: var(),
+                    var: name.to_string_lossy().into_owned(),
                     reference: reference.clone(),
                     reason,
                 });

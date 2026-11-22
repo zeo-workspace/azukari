@@ -39,7 +39,7 @@ fn session_path(n: usize) -> String {
 pub struct Options {
     /// Refuse the encrypted session, as an old or misconfigured provider would.
     pub plain_only: bool,
-    /// List first a collection whose SearchItems fails.
+    /// List first a collection whose `SearchItems` fails.
     pub broken_collection: bool,
 }
 
@@ -87,7 +87,7 @@ pub struct FakeBus {
 }
 
 impl FakeBus {
-    /// How many GetSecret calls the service answered.
+    /// How many `GetSecret` calls the service answered.
     pub fn secret_reads(&self) -> usize {
         self.shared.secret_reads.load(Ordering::SeqCst)
     }

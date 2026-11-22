@@ -16,5 +16,5 @@ pub fn store() -> InMemorySecretStore {
         .with_hang("slow", "item")
         .with_ambiguous("dup", "item", 2)
         // Over MAX_ARG_STRLEN (128 KiB): execve refuses it with E2BIG.
-        .with_value("big", "value", &[b'a'; 200_000])
+        .with_value("big", "value", &vec![b'a'; 200_000])
 }

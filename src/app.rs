@@ -17,25 +17,29 @@ pub const HELP: &str = "\
 azukari - hand a command its secrets from the Secret Service, then get out of the way
 
 Usage:
-  azukari [--fd NAME]... [--] COMMAND [ARG]...
-  azukari --headers NAME=VALUE...
-  azukari check [--json] [FILE]...
+  azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
+  azukari [--allow-plain-session] --headers NAME=VALUE...
+  azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
 
-Every environment variable whose value is a reference, secret://SERVICE/ACCOUNT
-(or keyring://SERVICE/ACCOUNT), is replaced by the item stored with the attributes
-service=SERVICE account=ACCOUNT (as `secret-tool store` writes them), then azukari
-execs COMMAND. Anything unresolved exits 2 before the command starts. A reference in
-the command's arguments is refused: arguments are readable by every user.
+Each variable named with --env must hold a reference, secret://SERVICE/ACCOUNT; it is
+replaced by the one item stored with the attributes service=SERVICE account=ACCOUNT
+(as `secret-tool store` writes them), then azukari execs COMMAND. Variables not named
+are passed through untouched, references included. Anything unresolved, locked,
+ambiguous (two matching items) or empty exits 2 before the command starts. A
+reference in the command's arguments is refused: arguments are readable by every user.
 
-  --fd NAME        deliver NAME's value as a sealed memfd; NAME becomes /proc/self/fd/N
-  --headers ...    print a JSON header object (Claude Code's headersHelper); references
-                   may appear anywhere in a value
-  check [--json]   report whether each reference resolves, never its value; with FILEs,
-                   the references found in them
+  --env NAME             resolve NAME into the environment (repeatable)
+  --fd NAME              resolve NAME into a sealed memfd; NAME becomes /proc/self/fd/N
+  --allow-plain-session  accept a Secret Service that refuses the encrypted session
+  --headers ...          print a JSON header object (Claude Code's headersHelper);
+                         references may appear anywhere in a value
+  check [--json]         report whether each reference resolves, never reading a value:
+                         the FILEs' references, else the --env names, else the env's
 
-Environment: AZUKARI_TIMEOUT (seconds per lookup, default 5), AZUKARI_LOG (off, error,
-warn, info, debug; default error). Exit: 2 usage or resolution error, 126 not
-executable, 127 command not found, otherwise the command's own status.
+Environment: AZUKARI_TIMEOUT (seconds per lookup, default 5; raise it for a provider
+that asks for confirmation), AZUKARI_LOG (off, error, warn, info, debug; default
+error). Exit: 2 usage or resolution error, 126 not executable or exec failed, 127
+command not found, otherwise the command's own status.
 ";
 
 /// What `run` decided: exit now, or replace the process.
@@ -46,6 +50,20 @@ pub enum Outcome {
 }
 
 pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> ExitCode {
+    // First, before any lookup: not dumpable. A panic (an abort, in release) would
+    // otherwise hand systemd-coredump the decrypted values, and a same-uid parent could
+    // read /proc/<pid>/mem; execve restores dumpability for the server (review H1).
+    if let Err(error) = set_not_dumpable() {
+        Logger::stderr(Level::Error).log(
+            Level::Error,
+            "not_dumpable_failed",
+            json!({"detail": error.to_string()}),
+        );
+        return ExitCode::from(2);
+    }
+    // Closed fds 0-2 need nothing here: Rust's runtime reopens them on /dev/null before
+    // main, so no runtime or D-Bus fd can take their numbers (review L6; the test
+    // closed_stdio_is_reopened_on_dev_null_before_anything_else guards it).
     let settings = match cli::settings_from(|name| std::env::var_os(name)) {
         Ok(settings) => settings,
         Err(error) => {
@@ -54,8 +72,14 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
         }
     };
     let logger = Logger::stderr(settings.log_level);
-    let mode = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(invocation) => invocation.mode,
+    let (mode, settings) = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(invocation) => (
+            invocation.mode,
+            Settings {
+                allow_plain_session: invocation.allow_plain_session,
+                ..settings
+            },
+        ),
         Err(error) => {
             log_usage(&logger, &error);
             return ExitCode::from(2);
@@ -167,6 +191,12 @@ fn write_out(stdout: &mut dyn Write, bytes: &[u8], logger: &Logger) -> u8 {
     }
 }
 
+fn set_not_dumpable() -> std::io::Result<()> {
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+        .map_err(std::io::Error::from)
+}
+
+/// Positions and option names only: never the text of an argument (review L4).
 fn log_usage(logger: &Logger, error: &UsageError) {
     let detail = match error {
         UsageError::UnknownOption { arg }

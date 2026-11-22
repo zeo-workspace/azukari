@@ -11,7 +11,7 @@ use rustix::fs::{MemfdFlags, SealFlags};
 use rustix::io::FdFlags;
 use serde_json::json;
 use std::ffi::{OsStr, OsString};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
@@ -23,6 +23,9 @@ pub fn sealed_memfd(name: &str, value: &[u8]) -> std::io::Result<OwnedFd> {
     let fd = rustix::fs::memfd_create(format!("azukari:{name}"), MemfdFlags::ALLOW_SEALING)?;
     let mut file = std::fs::File::from(fd);
     file.write_all(value)?;
+    // The offset is shared with the child: one that reads fd N directly, instead of
+    // reopening /proc/self/fd/N, must start at the beginning (review L7).
+    file.seek(SeekFrom::Start(0))?;
     let fd = OwnedFd::from(file);
     rustix::fs::fcntl_add_seals(
         fd.as_fd(),
@@ -54,17 +57,21 @@ pub fn exit_code_for(error: &std::io::Error) -> u8 {
     }
 }
 
-/// Red stub.
+/// What went wrong, for the log: "not executable" for an E2BIG would send the operator
+/// after the wrong thing (review L8).
 pub fn exec_failure_reason(error: &std::io::Error) -> &'static str {
-    if error.kind() == ErrorKind::NotFound {
-        "not_found"
-    } else {
-        "not_executable"
+    match error.kind() {
+        ErrorKind::NotFound => "not_found",
+        ErrorKind::PermissionDenied => "not_executable",
+        ErrorKind::ArgumentListTooLong => "too_big",
+        ErrorKind::OutOfMemory => "out_of_memory",
+        _ => "exec_failed",
     }
 }
 
 /// Replaces the process with the planned command. Returns only on failure, with the
-/// exit code to use.
+/// exit code to use. No argv text is logged, the program name included: the MCP
+/// client's own configuration already says what it started.
 pub fn hand_over(plan: ExecPlan, logger: &Logger) -> u8 {
     let ExecPlan {
         program,
@@ -98,7 +105,6 @@ pub fn hand_over(plan: ExecPlan, logger: &Logger) -> u8 {
         Level::Info,
         "exec",
         json!({
-            "program": program.to_string_lossy(),
             "secrets": env.iter().filter(|(_, e)| matches!(e, EnvEntry::Secret(_))).count(),
             "fds": fds.len(),
         }),
@@ -112,8 +118,8 @@ pub fn hand_over(plan: ExecPlan, logger: &Logger) -> u8 {
         Level::Error,
         "exec_failed",
         json!({
-            "program": program.to_string_lossy(),
-            "reason": if code == 127 { "not_found" } else { "not_executable" },
+            "reason": exec_failure_reason(&error),
+            "errno": error.raw_os_error(),
             "detail": error.to_string(),
         }),
     );

@@ -1,8 +1,9 @@
 //! The `secret://SERVICE/ACCOUNT` grammar.
 //!
 //! Borrowed from vaultexec (E2-secrets-more §"What to borrow"): `[A-Za-z0-9._-]` for the
-//! service, the same plus `@` for the account, `keyring://` as an alias, and `%XX`
-//! escapes for anything else. The two components become the Secret Service attributes
+//! service, the same plus `@` for the account, and `%XX` escapes for anything else.
+//! vaultexec's `keyring://` alias is not taken (review, 2026-11-22): every scheme we
+//! claim is one more way an unrelated value can look like ours. The two components become the Secret Service attributes
 //! `service` and `account`, exactly what `secret-tool store … service S account A`
 //! writes (R12).
 
@@ -13,7 +14,7 @@ use std::ops::Range;
 /// the cap only bounds what a hostile environment can make the parser chew on.
 pub const MAX_REFERENCE_LEN: usize = 1024;
 
-const SCHEMES: [&[u8]; 2] = [b"secret://", b"keyring://"];
+const SCHEMES: [&[u8]; 1] = [b"secret://"];
 
 /// A parsed reference: the decoded service and account.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -83,9 +84,25 @@ impl Reference {
         &self.account
     }
 
-    /// Red stub.
+    /// The form logs and `check` show: the service, and the first eight hex digits of
+    /// the account's sha256. A token pasted as the account is still a valid reference,
+    /// so the account itself never reaches a log (review L5).
     pub fn redacted(&self) -> String {
-        self.to_string()
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+        let canonical = self.to_string();
+        // The canonical form has exactly one '/' after the scheme: a '/' inside the
+        // service is percent-encoded.
+        let service_end = canonical.rfind('/').unwrap_or(canonical.len());
+        let mut out = String::with_capacity(service_end + 18);
+        out.push_str(&canonical[..service_end]);
+        out.push_str("/<sha256:");
+        for byte in Sha256::digest(self.account.as_bytes()).iter().take(4) {
+            // Writing to a String cannot fail.
+            let _ = write!(out, "{byte:02x}");
+        }
+        out.push('>');
+        out
     }
 }
 
