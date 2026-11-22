@@ -70,6 +70,27 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
         }
         _ => {}
     }
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let outcome = execute(mode, env, make_store, &settings, &logger, &mut stdout);
+    drop(stdout);
+    match outcome {
+        Outcome::Exit(code) => ExitCode::from(code),
+        Outcome::Exec(plan) => ExitCode::from(hand_over(plan, &logger)),
+    }
+}
+
+/// Builds the store and a current-thread runtime, runs the mode, and tears both down
+/// before returning, so the exec that may follow inherits no D-Bus connection and no
+/// runtime threads. The store is dropped *inside* the runtime: oo7's `dbus::Service`
+/// closes its session from `Drop` with `tokio::spawn`, which panics outside one.
+pub fn execute<S: SecretStore>(
+    mode: Mode,
+    env: Vec<(OsString, OsString)>,
+    make_store: impl FnOnce(&Settings) -> S,
+    settings: &Settings,
+    logger: &Logger,
+    stdout: &mut dyn Write,
+) -> Outcome {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -81,20 +102,17 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
                 "runtime_failed",
                 json!({"detail": error.to_string()}),
             );
-            return ExitCode::from(2);
+            return Outcome::Exit(2);
         }
     };
-    let store = make_store(&settings);
-    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let outcome = runtime.block_on(run(mode, env, &store, &settings, &logger, &mut stdout));
-    // The D-Bus connection and the runtime's threads end here, before the exec.
-    drop(store);
+    let store = make_store(settings);
+    let outcome = runtime.block_on(async move {
+        let outcome = run(mode, env, &store, settings, logger, stdout).await;
+        drop(store);
+        outcome
+    });
     drop(runtime);
-    drop(stdout);
-    match outcome {
-        Outcome::Exit(code) => ExitCode::from(code),
-        Outcome::Exec(plan) => ExitCode::from(hand_over(plan, &logger)),
-    }
+    outcome
 }
 
 pub async fn run<S: SecretStore>(
@@ -161,3 +179,7 @@ fn log_usage(logger: &Logger, error: &UsageError) {
         json!({"reason": error.code(), "detail": detail, "hint": "azukari --help"}),
     );
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;
