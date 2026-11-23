@@ -11,6 +11,11 @@
 //!   logged at warn (review M2). ksecretd and secret-tool use DH by default.
 //! - azukari never prompts: a locked item is an error, so a launch cannot wait on a
 //!   dialog nobody sees.
+//! - A locked collection may hide its items: oo7-daemon encrypts attributes on disk, so
+//!   `SearchItems` on its locked collection returns nothing (measured 2026-11-22,
+//!   `tests/oo7_daemon_service.rs`), where gnome-keyring and `KWallet` return the locked
+//!   item. Nothing found while a collection is locked is therefore `Locked`, not "not
+//!   found": the advice is to unlock, never to store a second copy.
 
 use crate::log::{Level, Logger};
 use crate::reference::Reference;
@@ -81,7 +86,7 @@ impl Oo7Store {
         let collections = service.collections().await.map_err(|e| map_error(&e))?;
         let mut matches = Vec::new();
         let mut skipped: Option<StoreError> = None;
-        for collection in collections {
+        for collection in &collections {
             match collection.search_items(&attributes).await {
                 Ok(items) => matches.extend(items),
                 Err(error) => {
@@ -95,10 +100,15 @@ impl Oo7Store {
         let Some(item) = matches.pop() else {
             // Not found here, but a collection could not be searched: the item may be
             // in it. Fail closed with what that collection said.
-            return match skipped {
-                Some(error) => Err(error),
-                None => Ok(None),
-            };
+            if let Some(error) = skipped {
+                return Err(error);
+            }
+            for collection in &collections {
+                if collection.is_locked().await.map_err(|e| map_error(&e))? {
+                    return Err(StoreError::Locked);
+                }
+            }
+            return Ok(None);
         };
         let locked = item.is_locked().await.map_err(|e| map_error(&e))?;
         Ok(Some((item, locked)))

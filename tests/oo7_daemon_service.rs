@@ -210,20 +210,11 @@ fn an_empty_value_exits_2_before_the_probe_runs() {
     assert_refused_before_the_probe(&service, &output, "empty_or_locked");
 }
 
-#[test]
-fn check_reports_presence_without_reading_any_value() {
-    let Some(service) = start_or_skip("oo7_daemon_service::check") else {
-        return;
-    };
-    // `session` stays unlocked when `login` is locked: one of each in a single run.
-    service.store("session", "figma", "api-key", VALUE);
-    service.store("default", "wallet", "locked", OTHER);
-    service.lock("default");
+/// `check --json` with `vars`, the statuses it printed, and the bus capture.
+fn run_check(service: &ThrowawaySecretService, vars: &[(&str, &str)]) -> (Vec<String>, Vec<u8>) {
     let capture = service.capture();
-    let output = azukari(&service)
-        .env("A", "secret://figma/api-key")
-        .env("B", "secret://figma/missing")
-        .env("C", "secret://wallet/locked")
+    let output = azukari(service)
+        .envs(vars.iter().copied())
         .args(["check", "--json"])
         .output();
     let wire = capture.finish();
@@ -232,20 +223,67 @@ fn check_reports_presence_without_reading_any_value() {
         Err(error) => panic!("{error}"),
     };
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    for leaked in [VALUE, OTHER] {
+        assert!(!contains(&output.stdout, leaked) && !contains(&wire, leaked));
+    }
     let value: serde_json::Value = match serde_json::from_slice(&output.stdout) {
         Ok(value) => value,
         Err(error) => panic!("{error}: {}", text(&output.stdout)),
     };
-    let status: Vec<&str> = value["items"]
+    let status = value["items"]
         .as_array()
-        .map(|items| items.iter().filter_map(|i| i["status"].as_str()).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| i["status"].as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default();
-    assert_eq!(status, ["ok", "not_found", "locked"], "{value}");
+    (status, wire)
+}
+
+#[test]
+fn check_reports_presence_without_reading_any_value() {
+    let Some(service) = start_or_skip("oo7_daemon_service::check") else {
+        return;
+    };
+    service.store("default", "figma", "api-key", VALUE);
+    let (status, wire) = run_check(
+        &service,
+        &[
+            ("A", "secret://figma/api-key"),
+            ("B", "secret://figma/missing"),
+        ],
+    );
+    assert_eq!(status, ["ok", "not_found"]);
     assert!(
         !contains(&wire, b"GetSecret"),
         "check called GetSecret (review M1)"
     );
-    for leaked in [VALUE, OTHER] {
-        assert!(!contains(&output.stdout, leaked) && !contains(&wire, leaked));
-    }
+}
+
+#[test]
+fn check_under_a_locked_collection_says_locked_not_missing() {
+    let Some(service) = start_or_skip("oo7_daemon_service::check_locked") else {
+        return;
+    };
+    // `session` stays unlocked when `login` is locked. oo7-daemon's locked `login`
+    // answers SearchItems with nothing, so B — absent everywhere — cannot be told apart
+    // from C, which is in it: both are `locked`, and the advice is to unlock.
+    service.store("session", "figma", "api-key", VALUE);
+    service.store("default", "wallet", "locked", OTHER);
+    service.lock("default");
+    let (status, wire) = run_check(
+        &service,
+        &[
+            ("A", "secret://figma/api-key"),
+            ("B", "secret://figma/missing"),
+            ("C", "secret://wallet/locked"),
+        ],
+    );
+    assert_eq!(status, ["ok", "locked", "locked"]);
+    assert!(
+        !contains(&wire, b"GetSecret"),
+        "check called GetSecret (review M1)"
+    );
 }
