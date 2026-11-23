@@ -38,6 +38,15 @@ recorded under `## [Unreleased]
   once.
 - `--fd NAME` delivers NAME's value — any bytes, NUL included — as a sealed memfd at
   offset 0 and sets NAME to `/proc/self/fd/N`.
+- A locked collection that hides its items from a search (oo7-daemon's, whose attributes
+  are encrypted) is reported as `locked`, not `not_found`: while any collection is locked,
+  a reference found nowhere is `locked`, so the advice is to unlock rather than to store a
+  second copy.
+- Integration tests against the real `oo7-daemon` on a private bus with a throwaway
+  keyring (`tests/oo7_daemon_service.rs`): resolve over DH with the value never in clear
+  on the bus; absent from argv, stderr and azukari's files; missing, locked, duplicate and
+  empty items exit 2 before the command runs; `check --json` never calls `GetSecret`.
+  Skipped loudly where `oo7-daemon` is not installed.
 - Exit codes: 2 usage or resolution error, 126 not executable or exec failed (with the
   reason, e.g. `too_big` for E2BIG), 127 command not found, otherwise the command's own
   status.

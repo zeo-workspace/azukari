@@ -60,6 +60,8 @@ azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
   `unavailable`, `timeout`, `encryption_refused`, `malformed`, `not_set`…, without ever
   reading a value: the FILEs' references (by line), else the `--env` names (what an exec
   would resolve), else every reference in the environment. Exit 0 only when all are `ok`.
+  A reference found nowhere while a collection is locked is `locked`, not `not_found`:
+  oo7-daemon's locked collection hides its items from a search, so unlock first.
   References are shown as `secret://SERVICE/<sha256:…>`, never with the account.
 - **`--allow-plain-session`** accepts a Secret Service that refuses the encrypted (DH)
   session. Without it such a provider fails with `encryption_refused`: a plain session
@@ -128,6 +130,14 @@ empty environment and a bus address of their own. `azukari-memstore` (built only
 exec and leak tests; `tests/fake` runs a fake Secret Service on a private `dbus-daemon`
 with no service directories, for the oo7 path: the encrypted and the plain session,
 locked, ambiguous, empty and unsearchable cases.
+
+`tests/oo7_daemon_service.rs` proves the same path against the real `oo7-daemon`: each
+test starts a private `dbus-daemon` and the daemon with its `HOME` and `XDG_*` in a
+temporary directory, so its keyring is a throwaway one, seeds items through oo7's client
+API, and records the bus with `dbus-monitor --pcap` to show the session is DH and the
+value never crosses in clear. It runs on the lab image, which has `oo7-daemon`; where the
+daemon is not on `PATH` each test prints `SKIPPED … NOT covered` and passes, and
+`AZUKARI_REQUIRE_OO7_DAEMON=1` turns that into a failure.
 
 ## License
 
