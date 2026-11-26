@@ -141,5 +141,4 @@ daemon is not on `PATH` each test prints `SKIPPED … NOT covered` and passes, a
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Apache-2.0 — see [`LICENSE`](LICENSE).
