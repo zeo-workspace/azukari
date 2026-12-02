@@ -1,6 +1,6 @@
 [package]
 name = "azukari"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # oo7 0.7.3 declares 1.95; the desktop and the lab image run 1.100.
 rust-version = "1.95"

@@ -8,6 +8,14 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-02
+
+### Changed
+
+- **Licensed under Apache-2.0 only** (was `MIT OR Apache-2.0`): `LICENSE-APACHE` became
+  `LICENSE` and `LICENSE-MIT` was removed, matching the rest of the Zeo workspace. No code
+  changed; the binary behaves exactly as 0.1.0.
+
 ## [0.1.0] — 2026-11-22
 
 The first tagged version: stages 0–3 of the design (exec mode, `--headers`, `check --json`,
