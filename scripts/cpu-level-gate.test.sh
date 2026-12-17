@@ -32,6 +32,19 @@ void scale(float *a) { _mm512_storeu_ps(a, _mm512_mul_ps(_mm512_loadu_ps(a), _mm
 int main(void) { return 0; }
 EOF
 
+# Regression fixtures (2026-12-17, from the real v1 companions): v1 instructions whose names
+# share a prefix with a v3 one, and tzcnt, must pass; a lone BMI2 pext must fail.
+cat >"${tmp}/lookalike.c" <<'EOF'
+int main(void) {
+	__asm__ volatile("pextrw $1, %%xmm0, %%eax\n\tandnps %%xmm1, %%xmm0\n\ttzcnt %%eax, %%eax" ::: "eax", "xmm0");
+	return 0;
+}
+EOF
+cat >"${tmp}/bmi2.c" <<'EOF'
+int main(void) { __asm__ volatile("pext %%rax, %%rbx, %%rcx" ::: "rcx"); return 0; }
+EOF
+gcc -O2 -march=x86-64      -o "${tmp}/bin-look" "${tmp}/lookalike.c"
+gcc -O2 -march=x86-64      -o "${tmp}/bin-bmi2" "${tmp}/bmi2.c"
 gcc -O2 -march=x86-64      -o "${tmp}/bin-v1" "${tmp}/work.c"
 gcc -O2 -march=x86-64-v3   -o "${tmp}/bin-v3" "${tmp}/work.c"
 gcc -O2 -mavx512f          -o "${tmp}/bin-v4" "${tmp}/avx512.c"
@@ -51,6 +64,14 @@ check() { # <description> <expected-rc> <binary>
 check "a v1 binary passes the v1 gate" 0 "${tmp}/bin-v1"
 check "a v3 (AVX2) binary fails the v1 gate" 1 "${tmp}/bin-v3"
 check "a v4 (AVX-512) binary fails the v1 gate" 1 "${tmp}/bin-v4"
+check "pextrw, andnps and tzcnt (v1 look-alikes) pass" 0 "${tmp}/bin-look"
+check "a lone BMI2 pext fails" 1 "${tmp}/bin-bmi2"
+
+# --allow exempts a named run-time-dispatched function, and only that one.
+got=0; "${gate}" --level v1 --lang native --allow '^<scale>$' "${tmp}/bin-v4" >/dev/null 2>&1 || got=$?
+if [[ "${got}" == 0 ]]; then echo "ok   - --allow exempts the named dispatched function (rc=0)"; else echo "FAIL - --allow scale: expected rc=0, got rc=${got}" >&2; fail=1; fi
+got=0; "${gate}" --level v1 --lang native --allow '^<main>$' "${tmp}/bin-v4" >/dev/null 2>&1 || got=$?
+if [[ "${got}" == 1 ]]; then echo "ok   - --allow of another function still fails (rc=1)"; else echo "FAIL - --allow main: expected rc=1, got rc=${got}" >&2; fail=1; fi
 
 # A stripped Rust-scope scan with no symbols is a usage error (rc 2), not a false pass.
 strip -s "${tmp}/bin-v1" -o "${tmp}/bin-v1-stripped"

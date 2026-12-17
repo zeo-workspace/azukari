@@ -2,7 +2,7 @@
 # cpu-level-gate.sh -- refuse a release binary that uses CPU instructions above a declared
 # x86-64 microarchitecture level.
 #
-#     cpu-level-gate.sh --level v1 [--lang auto|go|rust|native] <binary>
+#     cpu-level-gate.sh --level v1 [--lang auto|go|rust|native] [--allow ERE]... <binary>
 #
 # Why. DISTROS-COMPANIONS-PROPOSAL §3.1: the companions (kekkai, kyomei, azukari) ship at
 # x86-64-v1 so a prebuilt binary runs on every CPU Zeo does, and the level must be *checked*,
@@ -20,6 +20,10 @@
 #          compiler-builtins that pick an AVX path at run time are fine, because they test
 #          the CPU first; compiler-generated code never does. This needs symbols, so the
 #          binary must be built unstripped (`--config profile.release.strip=false`).
+#          Crate kernels compiled under #[target_feature] and chosen after a CPUID check are
+#          Rust-mangled too; a short, commented allowlist names them (aes VAES, memchr x86_64,
+#          sha2 SHA-NI), and each match is counted and reported as `allowed_dispatch`.
+#          tzcnt is never refused: it runs as bsf on pre-BMI CPUs and LLVM emits it at v1.
 #
 #   `--native` scans every executable byte with no run-time-dispatch carve-out. Use it only
 #          on a controlled binary with no CPU-dispatched kernels (the gate's own fixtures).
@@ -32,17 +36,19 @@
 set -euo pipefail
 
 level=v1 lang=auto bin=""
+allow=()
 while (($# > 0)); do
 	case "$1" in
 	--level) level="${2:?--level needs v1|v2|v3|v4}"; shift ;;
 	--lang) lang="${2:?--lang needs auto|go|rust|native}"; shift ;;
+	--allow) allow+=("${2:?--allow needs an ERE over the raw (mangled) function name}"); shift ;;
 	-h | --help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; exit 2 ;;
 	-*) echo "cpu-level-gate: unknown option: $1" >&2; exit 2 ;;
 	*) bin="$1" ;;
 	esac
 	shift
 done
-[[ -n "${bin}" ]] || { echo "usage: cpu-level-gate.sh --level v1 [--lang auto|go|rust|native] <binary>" >&2; exit 2; }
+[[ -n "${bin}" ]] || { echo "usage: cpu-level-gate.sh --level v1 [--lang auto|go|rust|native] [--allow ERE]... <binary>" >&2; exit 2; }
 [[ -f "${bin}" ]] || { echo "cpu-level-gate: no such file: ${bin}" >&2; exit 2; }
 [[ "${level}" == v1 ]] || { echo "cpu-level-gate: only --level v1 is implemented" >&2; exit 2; }
 
@@ -78,17 +84,36 @@ if [[ "${scope}" == rust ]] && ! grep -qE '_R|_ZN' < <(objdump -t "${bin}" 2>/de
 	exit 2
 fi
 
+# Run-time-dispatched Rust kernels: compiler-generated, so the name scope keeps them, but compiled
+# under #[target_feature] and called only after a CPUID check. Each entry is an ERE over the v0
+# mangled name, observed on the 2026-12-17 v1 builds; add one only after reading that crate's
+# dispatch code. --allow adds more (and is the only allowlist in --lang native).
+if [[ "${scope}" == rust ]]; then
+	allow+=(
+		'3aes8backends11x86_vaes(256|512)' # aes: x86_vaes* picked by cpufeatures autodetect (azukari via oo7)
+		'6memchr4arch6x86_64'              # memchr: x86_64 avx2/sse2 kernels picked by is_x86_feature_detected (kekkai)
+		'4sha26sha256(3x86|7x86_sha)'      # sha2: SHA-NI backend (+SSSE3/SSE4.1) picked by cpufeatures `sha` (both)
+	)
+fi
+allow_re=""
+for a in "${allow[@]}"; do allow_re="${allow_re:+${allow_re}|}${a}"; done
+
 # The disassembly is read whole (no grep -q, which exits 141 under pipefail -- the bug
 # make-bin-release.sh records). awk classifies each instruction; see the header for the rule.
-report="$(objdump -d --no-show-raw-insn "${bin}" | awk -v scope="${scope}" '
+report="$(objdump -d --no-show-raw-insn "${bin}" | awk -v scope="${scope}" -v allow="${allow_re}" '
 	# Deny-list of >v1 mnemonics (optional size suffix tolerated by the prefix match).
 	function above_v1(m, ops) {
 		if (ops ~ /%ymm|%zmm/) return 1                       # AVX2 / AVX-512 width
 		if (ops ~ /\{%k[0-7]\}/) return 1                     # AVX-512 opmask
 		if (m ~ /^v/ && ops ~ /%xmm/) return 1                # VEX-encoded AVX (128-bit)
 		if (m ~ /^vzero/) return 1                            # vzeroupper/vzeroall (AVX)
-		if (m ~ /^(popcnt|lzcnt|tzcnt|crc32|movbe)/) return 1 # v2/v3 scalar
-		if (m ~ /^(andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)/) return 1 # BMI1/2
+		# Scalar v2/v3, anchored: a bare prefix let BMI2 `pext` match SSE2 `pextrw` and BMI1
+		# `andn` match SSE `andnps` (both v1). tzcnt is left out on purpose: it encodes as
+		# `rep bsf`, runs as bsf on pre-BMI CPUs, and LLVM emits it at baseline when the input
+		# is known non-zero (found on the kekkai v1 build, 2026-12-17).
+		if (m ~ /^(popcnt|lzcnt|movbe)[wlq]?$/) return 1
+		if (m ~ /^crc32[bwlq]?$/) return 1
+		if (m ~ /^(andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)[lq]?$/) return 1 # BMI1/2
 		# SSE3 / SSSE3 / SSE4 (pextrw/pinsrw are SSE2 v1, so match only b/d/q here)
 		if (m ~ /^(addsubp|haddp|hsubp|movddup|movshdup|movsldup|lddqu)/) return 1
 		if (m ~ /^(pabs|palignr|phadd|phsub|pmaddubsw|pmulhrsw|pshufb|psign)/) return 1
@@ -100,6 +125,7 @@ report="$(objdump -d --no-show-raw-insn "${bin}" | awk -v scope="${scope}" '
 	/^[0-9a-f]+ <.*>:$/ {                                     # function header: "<addr> <name>:"
 		fn = $2; sub(/:$/, "", fn)
 		rust = (fn ~ /_R/ || fn ~ /_ZN/)
+		allowed = (allow != "" && fn ~ allow)
 		next
 	}
 	/^[[:space:]]+[0-9a-f]+:/ {                               # an instruction line
@@ -108,15 +134,19 @@ report="$(objdump -d --no-show-raw-insn "${bin}" | awk -v scope="${scope}" '
 		sub(/^[^\t]*\t/, "", line)                            # drop "  <addr>:\t"
 		m = line; sub(/[[:space:]].*/, "", m)                 # mnemonic
 		ops = line; sub(/^[^[:space:]]+[[:space:]]*/, "", ops); sub(/[[:space:]]*#.*/, "", ops)
-		if (above_v1(m, ops)) { bad++; if (bad <= 5) sample[bad] = fn " : " line }
+		if (!above_v1(m, ops)) next
+		if (allowed) { dispatched++; dfn[fn] = 1; next }
+		bad++; if (bad <= 5) sample[bad] = fn " : " line
 	}
 	END {
-		print bad + 0
+		for (f in dfn) nd++
+		print bad + 0, dispatched + 0, nd + 0
 		for (i = 1; i <= 5 && i in sample; i++) print "  " sample[i]
 	}
 ')"
-count="$(printf '%s\n' "${report}" | head -1)"
-printf 'cpu-level-gate lang=rust scope=%s bin=%s above_v1=%s level=%s\n' "${scope}" "${bin}" "${count}" "${level}"
+read -r count dispatched dispatched_fns < <(printf '%s\n' "${report}" | head -1)
+printf 'cpu-level-gate lang=rust scope=%s bin=%s above_v1=%s allowed_dispatch=%s in %s functions level=%s\n' \
+	"${scope}" "${bin}" "${count}" "${dispatched}" "${dispatched_fns}" "${level}"
 if ((count > 0)); then
 	echo "cpu-level-gate: FAIL -- ${count} instruction(s) above ${level}:" >&2
 	printf '%s\n' "${report}" | tail -n +2 >&2
