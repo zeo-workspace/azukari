@@ -8,6 +8,20 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-20
+
+### Fixed
+
+- The linux-amd64 binary runs on any x86-64-v3 CPU (Haswell, Zen 1 and newer). The 0.1.1 one died
+  with an illegal instruction on a CPU without AVX-512: it carried a Rust standard library built for
+  the build machine. `scripts/build-release.sh` now compiles with the official toolchain and refuses
+  a binary that does not start on an emulated Haswell. A build from source was never affected.
+
+### Security
+
+- `serde_json` is past RUSTSEC-2026-0649, -0650 and -0659, and the yanked `serde` 1.0.229 and
+  `pin-project-lite` 0.2.18 are gone. azukari's own code is unchanged.
+
 ## [0.1.1] — 2026-12-02
 
 ### Changed
