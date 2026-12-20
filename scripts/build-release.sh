@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Builds the release's linux-amd64 archive for x86-64-v3 (Haswell, Zen 1 and
-# newer), and refuses a binary that does not start on an emulated Haswell.
+# Builds the release's linux-amd64 archive for x86-64-v1, every 64-bit x86 CPU,
+# and refuses a binary that does not start on an emulated first-generation one.
 #
 # It compiles in a Debian 12 container with the official Rust toolchain, never
 # with the host's. A distribution may build Rust's standard library for its own
@@ -16,8 +16,8 @@
 
 set -euo pipefail
 
-readonly LEVEL="x86-64-v3"
-readonly CPU="Haswell-noTSX"
+readonly LEVEL="x86-64"
+readonly CPU="Opteron_G1"
 readonly IMAGE="${AZUKARI_BUILD_IMAGE:-zeo-portable:62873e507961}"
 
 die() {
