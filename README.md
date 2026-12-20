@@ -124,6 +124,8 @@ make check        # fmt, clippy -D warnings (with and without test-support), tes
                   # release build, cargo audit, gitleaks
 ```
 
+`scripts/build-release.sh` makes the release archive, for x86-64-v3, in a Debian 12 container.
+
 The tests never touch a real session bus or wallet: every command they start gets an
 empty environment and a bus address of their own. `azukari-memstore` (built only with the
 `test-support` feature) is the real launcher wired to a fixed in-memory store, for the
