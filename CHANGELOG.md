@@ -8,9 +8,12 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-20
+
 ### Changed
 
-- The linux-amd64 binary is built for x86-64-v1, every 64-bit x86 CPU; 0.1.2's needs x86-64-v3.
+- The linux-amd64 binary now runs on every 64-bit x86 CPU (x86-64-v1); 0.1.2 needed x86-64-v3.
+  Nothing else changed.
 
 ## [0.1.2] — 2026-12-20
 
