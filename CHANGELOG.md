@@ -8,6 +8,26 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-21
+
+### Added
+
+- **azukari can ask before it releases a key.** `azukari init` creates a safe, a KeePass file with a
+  password of its own. From then on, everything requested together is shown in one window: who asks,
+  in which folder, and the exact command that gets each key. An approval is tied to all of that and
+  lasts for the session, one hour, or one use. Without a safe nothing changes.
+- **`azukari add REF`** keeps a key typed in a window. `--policy` says when to ask: `session` (the
+  default), `project`, `each` or `each+password`.
+- **`azukari open`, `lock` and `status`** open the safe, close it and revoke every approval, and list
+  what is approved.
+- A package without an exact version (`npx -y some-mcp`) is marked in the window and starts unticked.
+
+### Changed
+
+- With a safe, `import` writes to it instead of the keyring, and a key found in both comes from the
+  safe. What the safe lacks still comes from the keyring, unasked.
+- Programs named `init`, `open`, `lock`, `status`, `add` or `agent` now run as `azukari -- open`.
+
 ## [0.2.0] — 2026-12-21
 
 ### Added

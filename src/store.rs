@@ -37,6 +37,10 @@ impl std::ops::Deref for SecretValue {
 pub enum StoreError {
     /// The item or its collection is locked; azukari never prompts to unlock.
     Locked,
+    /// The operator did not release it.
+    Denied,
+    /// azukari's safe is closed, and this question does not open it.
+    SafeClosed,
     /// The store cannot be reached (no session bus, no Secret Service provider).
     Unavailable(String),
     /// The store answered with an error.
@@ -52,6 +56,8 @@ impl StoreError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Locked => "locked",
+            Self::Denied => "denied",
+            Self::SafeClosed => "safe_closed",
             Self::Unavailable(_) => "unavailable",
             Self::Failed(_) => "store_error",
             Self::Ambiguous(_) => "ambiguous",
@@ -62,6 +68,8 @@ impl StoreError {
     pub fn detail(&self) -> Option<String> {
         match self {
             Self::Locked => None,
+            Self::Denied => Some("not released in azukari's window".to_owned()),
+            Self::SafeClosed => Some("open it with azukari open".to_owned()),
             Self::Unavailable(detail) | Self::Failed(detail) => Some(detail.clone()),
             Self::Ambiguous(count) => Some(format!(
                 "{count} items match; remove the duplicate so exactly one remains"
@@ -83,6 +91,12 @@ impl StoreError {
 
 /// Looks a reference up by its `service` and `account` attributes.
 pub trait SecretStore {
+    /// Told once, before a run's lookups, everything it will read, so that a store that
+    /// asks the operator asks one time. Not bound by the lookup timeout.
+    fn prepare(&self, _references: &[Reference]) -> impl Future<Output = ()> {
+        std::future::ready(())
+    }
+
     /// The value of the one item that matches.
     fn lookup(
         &self,

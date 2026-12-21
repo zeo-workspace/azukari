@@ -1,6 +1,9 @@
 //! The glue both binaries share: settings, mode, runtime, then the outcome. The store
 //! arrives as a constructor, so `azukari` wires oo7 and the test launcher wires memory.
 
+use crate::agent::broker::Prompter;
+use crate::agent::client::Paths;
+use crate::agent::{client, commands, server, watch};
 use crate::check::check;
 use crate::cli::{self, Mode, Settings, UsageError};
 use crate::exec::hand_over;
@@ -24,6 +27,8 @@ Usage:
   azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
   azukari get [--allow-plain-session] REF
   azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
+  azukari init | open | lock | status [--json]
+  azukari add [--policy POLICY] [--replace | --stdin] REF
 
 Each variable named with --env must hold a reference, secret://SERVICE/ACCOUNT; it is
 replaced by the one item stored with the attributes service=SERVICE account=ACCOUNT
@@ -43,8 +48,21 @@ reference in the command's arguments is refused: arguments are readable by every
                          and a file
   import FILE            show the keys FILE holds in plain text (a JSON file with
                          mcpServers, or NAME=value lines); with --apply, move them to the
-                         keyring and leave references. --env NAME: move these variables
-                         instead of the ones that look like a key
+                         safe, or to the keyring if there is none, and leave references.
+                         --env NAME: move these variables instead of the ones that look
+                         like a key
+
+With a safe of its own, azukari asks before it releases a key, in one window for
+everything requested together. Without one, keys come from the keyring, unasked.
+
+  init                   create the safe, a KeePass file, and choose its password
+  open, lock             open it now; close it and revoke every approval
+  status [--json]        whether it is open, and what is approved
+  add REF                keep a value, typed in a window; --stdin reads it instead,
+                         --replace puts a new value in place of the old one
+  --policy POLICY        session (asked once per session, the default), project (once per
+                         folder and command, then remembered), each (every time),
+                         each+password (every time, with the safe's password)
 
 Environment: AZUKARI_TIMEOUT (seconds per lookup, default 5), AZUKARI_LOG (off, error,
 warn, info, debug; default error). Exit: 2 usage or resolution error, 126 not executable or exec failed, 127
@@ -58,7 +76,10 @@ pub enum Outcome {
     Exec(ExecPlan),
 }
 
-pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> ExitCode {
+pub fn main_with<S: SecretStore, P: Prompter + 'static>(
+    make_store: impl FnOnce(&Settings) -> S,
+    prompter: P,
+) -> ExitCode {
     // First, before any lookup: not dumpable. A panic (an abort, in release) would
     // otherwise hand systemd-coredump the decrypted values, and a same-uid parent could
     // read /proc/<pid>/mem; execve restores dumpability for the server (review H1).
@@ -101,6 +122,15 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
             let version = format!("azukari {}\n", env!("CARGO_PKG_VERSION"));
             return ExitCode::from(write_out(&mut stdout, version.as_bytes(), &logger));
         }
+        Mode::Agent { background } => {
+            return ExitCode::from(agent(background, prompter, &logger, settings.log_level));
+        }
+        Mode::Safe(command) => {
+            let paths = Paths::from_env(|name| std::env::var_os(name));
+            let (code, text) = commands::run(&command, paths.as_ref(), &logger);
+            let written = write_out(&mut stdout, text.as_bytes(), &logger);
+            return ExitCode::from(code.max(written));
+        }
         // Before the lookup: a value that may not be written is not fetched.
         Mode::Get(_) if !get::is_private_output(&stdout) => {
             get::log_output_refused(&logger);
@@ -115,6 +145,27 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
         Outcome::Exit(code) => ExitCode::from(code),
         Outcome::Exec(plan) => ExitCode::from(hand_over(plan, &logger)),
     }
+}
+
+fn agent<P: Prompter + 'static>(
+    background: bool,
+    prompter: P,
+    logger: &Logger,
+    level: Level,
+) -> u8 {
+    let failed = |detail: String| {
+        logger.log(Level::Error, "agent_not_started", json!({"detail": detail}));
+        2
+    };
+    if background {
+        return client::detach().map_or_else(|error| failed(error.to_string()), |()| 0);
+    }
+    let Some(paths) = Paths::from_env(|name| std::env::var_os(name)) else {
+        return failed("HOME and XDG_RUNTIME_DIR must be set".to_owned());
+    };
+    server::run(&paths.socket, paths.safe, prompter, level, |close| {
+        watch::start(level, close);
+    })
 }
 
 /// Builds the store and a current-thread runtime, runs the mode, and tears both down
@@ -193,7 +244,8 @@ pub async fn run<S: SecretStore>(
         Mode::Import(request) => {
             Outcome::Exit(import(&request, store, settings.timeout, logger, stdout).await)
         }
-        Mode::Help | Mode::Version => Outcome::Exit(0),
+        // Handled before a store exists.
+        Mode::Safe(_) | Mode::Agent { .. } | Mode::Help | Mode::Version => Outcome::Exit(0),
     }
 }
 

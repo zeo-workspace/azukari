@@ -52,6 +52,7 @@ pub async fn get<S: SecretStore>(
             return None;
         }
     };
+    store.prepare(std::slice::from_ref(&reference)).await;
     let started = Instant::now();
     let result = lookup(store, &reference, timeout).await;
     logger.log(

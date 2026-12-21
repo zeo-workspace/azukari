@@ -1,5 +1,5 @@
-//! Arguments and settings. Hand-written: six modes and four options do not need a
-//! parser crate.
+//! Arguments and settings. Hand-written: a dozen modes with few options each do
+//! not need a parser crate.
 //!
 //! ```text
 //! azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
@@ -7,14 +7,19 @@
 //! azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
 //! azukari get [--allow-plain-session] REF
 //! azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
+//! azukari init | open | lock | status [--json]
+//! azukari add [--policy POLICY] [--replace | --stdin] REF
+//! azukari agent [--background]
 //! azukari --help | --version
 //! ```
 //!
 //! Errors name an argument by its position, never by its text: a token pasted where an
 //! option was expected would otherwise be copied into the MCP client's log (review L4).
 
+use crate::agent::commands::{Add, Command};
 use crate::import::Request;
 use crate::log::Level;
+use crate::safe::Policy;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -41,6 +46,12 @@ pub enum Mode {
     /// One reference, as given: it is parsed when it is looked up.
     Get(OsString),
     Import(Request),
+    /// Everything about the safe that the operator does by hand.
+    Safe(Command),
+    /// The gatekeeper itself. `background` starts it detached and returns.
+    Agent {
+        background: bool,
+    },
     Help,
     Version,
 }
@@ -143,16 +154,20 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Usa
         .map(|(i, a)| (i + 1, a))
         .peekable();
     let subcommand = args.peek().and_then(|(_, first)| {
-        ["check", "get", "import"]
-            .into_iter()
-            .find(|name| first == name)
+        [
+            "check", "get", "import", "init", "open", "lock", "status", "add", "agent",
+        ]
+        .into_iter()
+        .find(|name| first == name)
     });
     if let Some(subcommand) = subcommand {
         args.next();
         return match subcommand {
             "check" => parse_check(args),
             "get" => parse_get(args),
-            _ => parse_import(args),
+            "import" => parse_import(args),
+            "add" => parse_add(args),
+            other => parse_plain(other, args),
         };
     }
     let mut names = Names::default();
@@ -261,6 +276,77 @@ fn parse_check(
             files,
         },
         allow_plain_session,
+    })
+}
+
+/// The commands that take one option or none.
+fn parse_plain(
+    name: &str,
+    args: impl Iterator<Item = (usize, OsString)>,
+) -> Result<Invocation, UsageError> {
+    let option = match name {
+        "status" => Some("--json"),
+        "agent" => Some("--background"),
+        _ => None,
+    };
+    let mut given = false;
+    for (arg, value) in args {
+        match value.to_str() {
+            Some(text) if Some(text) == option => given = true,
+            Some(text) if text.starts_with('-') => return Err(UsageError::UnknownOption { arg }),
+            _ => return Err(UsageError::ExtraArgument { arg }),
+        }
+    }
+    let mode = match name {
+        "init" => Mode::Safe(Command::Init),
+        "open" => Mode::Safe(Command::Open),
+        "lock" => Mode::Safe(Command::Lock),
+        "status" => Mode::Safe(Command::Status { json: given }),
+        _ => Mode::Agent { background: given },
+    };
+    Ok(Invocation {
+        mode,
+        allow_plain_session: false,
+    })
+}
+
+fn parse_add(mut args: impl Iterator<Item = (usize, OsString)>) -> Result<Invocation, UsageError> {
+    let bad_policy = UsageError::BadSetting {
+        name: "--policy",
+        reason: "expected project, session, each or each+password",
+    };
+    let (mut policy, mut replace, mut stdin, mut reference) = (None, false, false, None);
+    while let Some((arg, value)) = args.next() {
+        match value.to_str() {
+            Some("--replace") => replace = true,
+            Some("--stdin") => stdin = true,
+            Some(text) if text == "--policy" || text.starts_with("--policy=") => {
+                let word = match text.strip_prefix("--policy=") {
+                    Some(word) => OsString::from(word),
+                    None => args.next().ok_or(UsageError::MissingValue("--policy"))?.1,
+                };
+                let known = word.to_str().and_then(Policy::parse);
+                policy = Some(known.ok_or_else(|| bad_policy.clone())?);
+            }
+            Some(text) if text.starts_with('-') => return Err(UsageError::UnknownOption { arg }),
+            _ if reference.is_some() => return Err(UsageError::ExtraArgument { arg }),
+            _ => reference = Some(value),
+        }
+    }
+    if replace && stdin {
+        return Err(UsageError::BadSetting {
+            name: "--replace",
+            reason: "a stored value is replaced only from the window, without --stdin",
+        });
+    }
+    Ok(Invocation {
+        mode: Mode::Safe(Command::Add(Add {
+            reference: reference.ok_or(UsageError::MissingValue("add"))?,
+            policy,
+            replace,
+            stdin,
+        })),
+        allow_plain_session: false,
     })
 }
 

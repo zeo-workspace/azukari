@@ -1,0 +1,242 @@
+// azukari's approval window. It is given names only, never a value, written by screen.rs
+// into this text where `request` is declared, and answers with one line on stderr: the request's own word, then what was released.
+// Anything else (closed, killed, no answer in time) releases nothing.
+
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import QtQuick.Window
+import org.kde.kirigami as Kirigami
+import org.kde.layershell as LayerShell
+
+Kirigami.AbstractApplicationWindow {
+    id: win
+
+    readonly property var request: null // AZUKARI-REQUEST
+    readonly property int chosen: picked.filter(p => p).length
+    property int left: request.seconds
+    property bool armed: false
+    // What has a warning starts unticked.
+    property var picked: request.items.map(item => item.warning === "")
+    property bool answered: false
+
+    title: "azukari"
+    width: Kirigami.Units.gridUnit * 36
+    height: Math.min(Screen.height * 0.85, body.implicitHeight + Kirigami.Units.gridUnit * 2)
+    visible: true
+
+    // Above other windows: one opened from the background may otherwise stay behind them.
+    LayerShell.Window.layer: LayerShell.Window.LayerOverlay
+    LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityExclusive
+    LayerShell.Window.anchors: LayerShell.Window.AnchorNone
+    LayerShell.Window.scope: "azukari"
+
+    function answer(yes) {
+        if (answered)
+            return;
+        answered = true;
+        const release = yes ? picked.map((p, i) => p ? i : -1).filter(i => i >= 0) : [];
+        console.log(request.nonce + JSON.stringify({ release: release, lasts: lasts.choice }));
+        Qt.exit(0);
+    }
+
+    onClosing: answer(false)
+
+    Shortcut {
+        sequences: ["Escape"]
+        onActivated: win.answer(false)
+    }
+
+    // A click or a key meant for the window that was here a moment ago approves nothing.
+    Timer {
+        interval: 800
+        running: true
+        onTriggered: win.armed = true
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: true
+        onTriggered: {
+            win.left -= 1;
+            if (win.left <= 0)
+                win.answer(false);
+        }
+    }
+
+    ColumnLayout {
+        id: body
+
+        anchors.fill: parent
+        anchors.margins: Kirigami.Units.gridUnit
+        spacing: Kirigami.Units.largeSpacing
+
+        RowLayout {
+            spacing: Kirigami.Units.largeSpacing
+
+            Kirigami.Icon {
+                source: "lock"
+                implicitWidth: Kirigami.Units.iconSizes.large
+                implicitHeight: implicitWidth
+            }
+
+            ColumnLayout {
+                spacing: 0
+
+                Kirigami.Heading {
+                    Layout.fillWidth: true
+                    level: 2
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: win.request.program + (win.request.items.length === 1 ? " asks for a secret" : " asks for " + win.request.items.length + " secrets")
+                }
+
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    opacity: 0.7
+                    text: win.request.folder
+                }
+            }
+        }
+
+        QQC2.ScrollView {
+            id: scroll
+
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredHeight: rows.implicitHeight
+            contentWidth: availableWidth
+
+            ColumnLayout {
+                id: rows
+
+                width: scroll.availableWidth
+                spacing: 0
+
+                Repeater {
+                    model: win.request.items
+
+                    QQC2.CheckDelegate {
+                        id: row
+
+                        required property var modelData
+                        required property int index
+
+                        Layout.fillWidth: true
+                        checked: win.picked[index]
+                        Accessible.name: modelData.name
+                        onToggled: {
+                            const next = win.picked.slice();
+                            next[index] = checked;
+                            win.picked = next;
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: 0
+                            // The style draws the tick box over the content's right edge.
+                            readonly property real tick: row.indicator ? row.indicator.width + Kirigami.Units.largeSpacing : 0
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                font.bold: true
+                                text: row.modelData.name
+                            }
+
+                            // Whole, never cut: the end is where a bad command would hide.
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                font.family: "monospace"
+                                opacity: 0.75
+                                text: row.modelData.command
+                            }
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                opacity: 0.75
+                                text: row.modelData.note
+                            }
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: Kirigami.Theme.neutralTextColor
+                                text: row.modelData.warning
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Kirigami.Separator {
+            Layout.fillWidth: true
+        }
+
+        RowLayout {
+            id: lasts
+
+            property string choice: "session"
+
+            QQC2.Label {
+                text: "Release for"
+            }
+
+            QQC2.RadioButton {
+                text: "this session"
+                checked: true
+                onToggled: lasts.choice = "session"
+            }
+
+            QQC2.RadioButton {
+                text: "once"
+                onToggled: lasts.choice = "once"
+            }
+
+            QQC2.RadioButton {
+                text: "1 hour"
+                onToggled: lasts.choice = "hour"
+            }
+        }
+
+        RowLayout {
+            QQC2.Label {
+                Layout.fillWidth: true
+                opacity: 0.7
+                text: "Denied in " + win.left + " s without an answer"
+            }
+
+            QQC2.Button {
+                text: "Deny"
+                icon.name: "dialog-cancel"
+                focus: true
+                Component.onCompleted: forceActiveFocus()
+                Keys.onReturnPressed: win.answer(false)
+                Keys.onEnterPressed: win.answer(false)
+                onClicked: win.answer(false)
+            }
+
+            QQC2.Button {
+                text: win.chosen === 0 ? "Release" : "Release " + win.chosen
+                icon.name: "unlock"
+                enabled: win.armed && win.chosen > 0
+                onClicked: win.answer(true)
+            }
+        }
+    }
+}

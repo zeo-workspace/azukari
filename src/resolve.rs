@@ -347,6 +347,14 @@ async fn resolve_each_once<S: SecretStore>(
     timeout: Duration,
     logger: &Logger,
 ) -> Result<BTreeMap<Reference, SecretValue>, Failure> {
+    let wanted: Vec<Reference> = slots
+        .iter()
+        .filter_map(|(_, slot)| match slot {
+            Slot::Env(reference) | Slot::Fd(reference) => Some(reference.clone()),
+            Slot::Plain(_) => None,
+        })
+        .collect();
+    store.prepare(&wanted).await;
     let mut values = BTreeMap::new();
     for (name, slot) in slots {
         let (Slot::Env(reference) | Slot::Fd(reference)) = slot else {

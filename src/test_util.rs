@@ -53,3 +53,29 @@ pub fn read_file(path: &std::path::Path) -> String {
         Err(error) => panic!("{}: {error}", path.display()),
     }
 }
+
+/// Somebody asking from a session of their own, to run `command`.
+pub fn peer(session: i32, command: &str) -> crate::agent::peer::Peer {
+    use crate::agent::peer::{Peer, Process, Purpose};
+    let started = 1;
+    Peer {
+        process: Process {
+            pid: session + 1000,
+            started,
+        },
+        session: Process {
+            pid: session,
+            started,
+        },
+        session_name: "zeo-fixture".to_owned(),
+        purpose: Purpose {
+            folder: "/work".into(),
+            handed: true,
+            program: "/usr/bin/tool".into(),
+            interpreter: None,
+            command: command.split(' ').map(str::to_owned).collect(),
+            environment: String::new(),
+            loaders: Vec::new(),
+        },
+    }
+}

@@ -103,6 +103,11 @@ async fn render_inner<S: SecretStore>(
 ) -> Result<Zeroizing<Vec<u8>>, HeaderFailure> {
     let parsed = parse_specs(specs)?;
 
+    let wanted: Vec<Reference> = parsed
+        .iter()
+        .flat_map(|spec| spec.references.iter().map(|(_, r)| r.clone()))
+        .collect();
+    store.prepare(&wanted).await;
     let mut values: BTreeMap<Reference, SecretValue> = BTreeMap::new();
     for spec in &parsed {
         for (_, reference) in &spec.references {

@@ -1,0 +1,4 @@
+[advisories]
+# RUSTSEC-2026-0543: chrono is unmaintained; no flaw is known. It comes with keepass,
+# which uses it for the dates of an entry. Look again when keepass drops it.
+ignore = ["RUSTSEC-2026-0543"]

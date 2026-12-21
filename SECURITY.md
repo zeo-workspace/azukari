@@ -1,6 +1,7 @@
 # Security policy
 
-azukari hands secrets from the Secret Service to a command's environment. A flaw in it
+azukari hands secrets from the Secret Service, or from its own safe, to a command's
+environment. A flaw in it
 can leak a credential, so reports are welcome and handled privately.
 
 ## Reporting a vulnerability
@@ -31,6 +32,17 @@ an unlocked Secret Service for the item itself, or read the server's
 a sandbox that keeps the session bus out is what closes it. `get` hands the value to whoever
 runs it, through a pipe only, and `import` rewrites a file you name: both act with your
 rights and give no process anything it could not already ask the keyring for. The README's "Security model" section has the details.
+
+With a safe (`azukari init`), a key is released only after the operator approves it, for one
+session, folder and command. A way to receive a key **without** a window that should have
+appeared is a vulnerability: a request the agent attributes to the wrong process, an approval
+that covers another command, a remembered rule added from outside the safe, a value in a log or
+in the approval window, an answer that did not come from the window. These are not, because no
+program of the same user can prevent them: reading `/proc/<pid>/environ` of a server that runs;
+starting again, inside its session (in any session, for the policy `project`), a command that was
+approved; debugging or changing an approved program; sending clicks and keys to the screen; and
+imitating the password window or the agent before the real one starts. Any program of yours may also run `azukari lock`:
+it only takes away. If in doubt, report it.
 
 ## Supply chain
 

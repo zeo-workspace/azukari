@@ -9,6 +9,9 @@ user on the machine can read them through `/proc/<pid>/cmdline`. azukari lets th
 a **reference** instead, and resolves it from the Secret Service (KWallet, GNOME Keyring,
 KeePassXC, oo7-daemon) when the command starts.
 
+It can also keep the keys in a safe of its own and **ask before it releases one**: see
+[Asking first](#asking-first).
+
 ## Usage
 
 If the keys are already in a file, let azukari move them:
@@ -53,6 +56,8 @@ azukari [--allow-plain-session] --headers NAME=VALUE...
 azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
 azukari get [--allow-plain-session] REF
 azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
+azukari init | open | lock | status [--json]
+azukari add [--policy POLICY] [--replace | --stdin] REF
 ```
 
 - **References**: `secret://SERVICE/ACCOUNT`. The service uses `[A-Za-z0-9._-]`, the
@@ -76,24 +81,77 @@ azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
   key from another command: `GH_TOKEN=$(azukari get secret://github/pat) gh …`. It refuses a
   terminal, where the key would stay on screen, and a file, where it would be plain text
   again. Prefer `--env`: with `get`, the shell holds the key too.
-- **`import FILE`** moves the keys a file holds in plain text to the keyring and leaves
-  references. See [below](#moving-keys-out-of-a-file).
+- **`import FILE`** moves the keys a file holds in plain text to the safe, or to the
+  keyring if there is no safe, and leaves references. See [below](#moving-keys-out-of-a-file).
 - **`--allow-plain-session`** accepts a Secret Service that refuses the encrypted (DH)
   session. Without it such a provider fails with `encryption_refused`: a plain session
   carries the value across the bus in clear. KWallet's ksecretd, GNOME Keyring and
   `secret-tool` use the encrypted one.
 - `secret-tool store` stores exactly the bytes it reads: use `printf %s`, not `echo`, or
   the newline becomes part of the key.
-- A program actually named `check`, `get` or `import` runs as `azukari -- import`.
+- A program named like one of azukari's own words (`check`, `get`, `import`, `init`, `open`,
+  `lock`, `status`, `add`, `agent`) runs as `azukari -- open`.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300) | `5` |
+| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300); waiting for the operator's answer does not count | `5` |
 | `AZUKARI_LOG` | `off`, `error`, `warn`, `info`, `debug` — JSON lines on stderr | `error` |
 
 Exit codes: **2** usage or resolution error, **126** command not executable or exec failed
 (the log says why: `not_executable`, `too_big`, `out_of_memory`, …), **127** command not
 found, otherwise the command's own status.
+
+## Asking first
+
+A keyring that is open gives any program of yours any key, without a word. With a safe of
+its own, azukari asks first, in **one window for everything requested together**:
+
+```sh
+azukari init                                  # choose the safe's password
+azukari add secret://figma/api-key            # type the key in a window
+azukari add --policy each secret://github/pat # ask every single time for this one
+```
+
+The configuration files stay as they are. When a server starts, a background process
+(`azukari agent`, started by itself) opens the safe with your password and shows who asks:
+the application, the folder, and for each key the exact command that would receive it.
+You tick what to release and for how long. A server left unticked does not start; its log
+says `denied`.
+
+| Policy | azukari asks |
+|---|---|
+| `session` (default) | once per session, folder and command; the approval lasts up to 8 hours |
+| `project` | once per folder and command, then never again while the safe is open; for keys of little value |
+| `each` | every time |
+| `each+password` | every time, and for the safe's password too |
+
+- **An approval is tied to** the key, the session (the application or the terminal that
+  asks), the folder, the program's file and the interpreter that runs it, its command line,
+  and the variables that can lead it to other code (`PATH`, `HOME`, `NODE_OPTIONS`,
+  `npm_config_*`…). Change one and azukari asks again.
+- **`project` holds in every session**, so any program of yours can start that same command
+  again and read the key from it. `azukari get` and `--headers` cannot use it: they give the
+  value to whoever started azukari, so there it means `session`.
+- **A package without an exact version** (`npx -y some-mcp`) starts unticked: approving it
+  would also approve whatever is published tomorrow. Write `some-mcp@1.4.2`.
+- **A window you did not expect is the alarm.** Deny it, and look at what asked.
+- **`azukari status`** lists what is approved now; **`azukari lock`** closes the safe and
+  revokes it all. Locking the screen or suspending closes the safe but keeps the approvals
+  given for a time; the safe also closes after 8 hours.
+- **The safe is a KeePass file** (`~/.local/share/azukari/agents.kdbx`), which KeePassXC and
+  other programs open: group = service, title = account, and the field `azukari.policy`.
+  Back it up yourself: without the file or its password, the keys are gone.
+- **The keyring still works.** A key the safe does not have comes from the keyring, unasked,
+  so remove from the keyring what you moved. `import` and `add` write to the safe.
+- **If you answer late**, the server may have given up (Claude Code waits 30 seconds, Zeo 60).
+  The approval counts: reconnect the server and it starts without another window.
+- **Without a screen azukari refuses**: it never asks on the terminal and never waits. A
+  "no" also holds for 30 seconds, so a server that retries does not reopen the window.
+
+The windows need Qt's `qml6` with Kirigami and layer-shell-qt (KDE Plasma has them), and a
+`pinentry` with a window. They read none of your folders, so no file there can change what
+they show or answer; that is also why they do not follow your colours. The agent writes what it did, never a value, to
+`~/.local/state/azukari/agent.log`. To stop using the safe, move its file away.
 
 ## Moving keys out of a file
 
@@ -121,8 +179,9 @@ Know before you run it:
   exist (backups, git history, snapshots) still do: replace those keys at their service.
 - **Close Claude Code before importing `~/.claude.json`.** It saves that file while it runs
   and could put a key back. Running `import` again shows whether it did.
-- **The wallet must be open when a server starts.** Inside a sandbox that keeps the session
-  bus out, a server that starts through azukari does not start.
+- **The wallet or the safe must be open when a server starts**, or somebody must be there to
+  open the safe. Inside a sandbox that keeps the session bus and the agent's socket out, a
+  server that starts through azukari does not start.
 - Keys in HTTP headers and in arguments are listed, not moved: `--headers` covers the first,
   and an argument is readable by every user of the machine.
 
@@ -147,8 +206,22 @@ prompts: a locked item is an error, and so is an empty value (KWallet returns on
 item of a locked wallet), so a launch never waits on a dialog nobody sees and never starts
 with an empty key.
 
-A value is never written to disk, and never put in argv. No network, no config file of its own.
-The only file azukari ever writes is the one given to `import --apply`.
+**With a safe**, a program that quietly asks for a key gets a window on your screen instead
+of the key. The agent believes nothing the request says: it takes the process from the kernel,
+serves only the azukari program itself, and reads the command and folder from `/proc`. The
+approval window is given names, never a value, and remembered approvals are kept inside the
+safe, where another program cannot add one.
+
+**A safe does not stop code that already runs as you and is after the keys.** It can read the
+environment of a server that is running, start again a command you approved, change its files,
+act inside a session you approved, move your mouse, or imitate the password window or the
+agent itself. It cannot be stopped from azukari's
+side; a sandbox can (azukari outside, the untrusted program inside). An approved server can
+also misuse its key: give keys the least permission they need.
+
+A value is never written in plain text to disk, and never put in argv. No network, no
+configuration file. azukari writes only the file given to `import --apply`, the safe
+(encrypted), and the agent's log and socket.
 
 ## Dependencies
 
@@ -157,11 +230,13 @@ The only file azukari ever writes is the one given to `import --apply`.
 | `oo7` | the Secret Service client (D-Bus, the encrypted session); the crate Zed uses, packaged in bentoo as `app-crypt/oo7` |
 | `tokio` | oo7's async runtime, current-thread only; `time` for the timeout, `sync` for connecting lazily |
 | `zeroize` | wiping values after use |
-| `rustix` | `memfd_create` and file seals for `--fd`, `PR_SET_DUMPABLE`, the kind of file stdout is (`get`), without `unsafe` |
+| `rustix` | `memfd_create` and file seals for `--fd`, `PR_SET_DUMPABLE`, the kind of file stdout is (`get`), the sender of each message to the agent (`SCM_CREDENTIALS`), without `unsafe` |
+| `keepass` | reads and writes the safe; nothing else in Rust writes the format. Its writer is young, so every save is read back and compared before it replaces the file |
+| `rust-argon2` | only the version constant `keepass` asks for; already in its graph |
 | `sha2` | the short account hash in logs and `check` (already in oo7's graph) |
 | `serde`, `serde_json` | the JSON of `--headers`, `check --json` and the logs; the files `import` reads |
 
-Arguments are parsed by hand: six modes and four options do not need a parser crate.
+Arguments are parsed by hand: a dozen modes with few options each do not need a parser crate.
 Dev-only: `zbus` (the fake Secret Service in `tests/fake`) and oo7's `unstable` feature
 (its DH key exchange and AES, so the fake can speak the encrypted session); neither adds
 a crate, and the release build does not see the feature.
@@ -175,10 +250,11 @@ make check        # fmt, clippy -D warnings (with and without test-support), tes
 
 `scripts/build-release.sh` makes the release archive, for x86-64-v1, in a Debian 12 container.
 
-The tests never touch a real session bus or wallet: every command they start gets an
+The tests never touch a real session bus, wallet, safe or screen: every command they start gets an
 empty environment and a bus address of their own. `azukari-memstore` (built only with the
 `test-support` feature) is the real launcher wired to a fixed in-memory store, for the
-exec and leak tests; `tests/fake` runs a fake Secret Service on a private `dbus-daemon`
+exec and leak tests, and `tests/agent.rs` runs the real agent with scripted answers in place
+of the windows; `tests/fake` runs a fake Secret Service on a private `dbus-daemon`
 with no service directories, for the oo7 path: the encrypted and the plain session,
 locked, ambiguous, empty and unsearchable cases.
 

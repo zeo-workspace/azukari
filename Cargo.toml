@@ -1,6 +1,6 @@
 [package]
 name = "azukari"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 # oo7 0.7.3 declares 1.95; the desktop and the lab image run 1.100.
 rust-version = "1.95"
@@ -28,11 +28,19 @@ oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "nativ
 tokio = { version = "1.54", default-features = false, features = ["rt", "time", "sync"] }
 zeroize = "1.9"
 # memfd_create + seals for `--fd` (R8), fd flags, and what kind of file stdout is (get).
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
+# For the agent: the sender's credentials on every message (`net`) and a clock that keeps
+# counting while the machine sleeps (`time`).
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "net", "process", "rand", "time"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 # `raw_value`: import edits a file at the byte range of each value.
 serde_json = { version = "1", features = ["raw_value"] }
+
+# The agent's safe: a KeePass file (docs of the 2026-12-21 spike). `save_kdbx4` is the
+# crate's own "experimental" flag; safe/mod.rs rereads and compares every save.
+keepass = { version = "0.18.9", default-features = false, features = ["save_kdbx4"] }
+# Only for the version constant keepass takes in its key-derivation settings.
+argon2 = { package = "rust-argon2", version = "3" }
 
 [dev-dependencies]
 # The fake Secret Service in tests/fake speaks the encrypted session with oo7's own
@@ -61,6 +69,10 @@ strip = true
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Key derivation and ciphers, unoptimised, take seconds per opened safe in the tests.
+[profile.dev.package."*"]
+opt-level = 2
 
 [lints.rust]
 unsafe_code = "forbid"
