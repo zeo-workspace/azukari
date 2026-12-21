@@ -134,6 +134,33 @@ impl SecretStore for Oo7Store {
             Some((_, false)) => Ok(true),
         }
     }
+
+    /// In the default collection, as `secret-tool store` does. A provider without one, or
+    /// with it locked, is an error: creating or unlocking it would open a dialog.
+    async fn create(&self, reference: &Reference, value: &SecretValue) -> Result<(), StoreError> {
+        let service = self.service().await?;
+        let collection = service
+            .with_alias(oo7::dbus::Service::DEFAULT_COLLECTION)
+            .await
+            .map_err(|e| map_error(&e))?
+            .ok_or_else(|| StoreError::Failed("the keyring has no default collection".into()))?;
+        if collection.is_locked().await.map_err(|e| map_error(&e))? {
+            return Err(StoreError::Locked);
+        }
+        let label = format!("{}/{}", reference.service(), reference.account());
+        let attributes = [
+            ("service", reference.service()),
+            ("account", reference.account()),
+        ];
+        // Marked as text when it is, so the wallet's own editor shows it as a password.
+        let secret = std::str::from_utf8(value)
+            .map_or_else(|_| oo7::Secret::blob(&**value), oo7::Secret::text);
+        collection
+            .create_item(&label, &attributes, secret, false, None)
+            .await
+            .map_err(|e| map_error(&e))?;
+        Ok(())
+    }
 }
 
 /// The provider answered the encrypted `OpenSession` with a method error: it does not

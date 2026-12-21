@@ -262,3 +262,55 @@ fn usage_errors_have_codes() {
     );
     assert_eq!(UsageError::BadName { arg: 1 }.code(), "bad_name");
 }
+
+#[test]
+fn get_takes_one_reference() {
+    assert_eq!(
+        mode(&["get", "secret://a/b"]),
+        Mode::Get("secret://a/b".into())
+    );
+    assert!(invocation(&["get", "--allow-plain-session", "secret://a/b"]).allow_plain_session);
+    assert_eq!(usage(&["get"]), UsageError::MissingValue("get"));
+    assert_eq!(
+        usage(&["get", "secret://a/b", "secret://c/d"]),
+        UsageError::ExtraArgument { arg: 3 }
+    );
+    assert_eq!(usage(&["get", "-x"]), UsageError::UnknownOption { arg: 2 });
+}
+
+#[test]
+fn import_takes_one_file_and_changes_nothing_unless_told() {
+    let request = |apply, names: &[&str], file: &str| {
+        Mode::Import(Request {
+            apply,
+            names: args(names),
+            file: file.into(),
+        })
+    };
+    assert_eq!(mode(&["import", "f"]), request(false, &[], "f"));
+    assert_eq!(
+        mode(&["import", "--apply", "--env", "A", "--env=B", "f"]),
+        request(true, &["A", "B"], "f")
+    );
+    assert_eq!(
+        mode(&["import", "--", "--apply"]),
+        request(false, &[], "--apply")
+    );
+    assert_eq!(usage(&["import"]), UsageError::MissingValue("import"));
+    assert_eq!(
+        usage(&["import", "f", "g"]),
+        UsageError::ExtraArgument { arg: 3 }
+    );
+    assert_eq!(
+        usage(&["import", "--fd", "A", "f"]),
+        UsageError::UnknownOption { arg: 2 }
+    );
+}
+
+#[test]
+fn programs_named_as_a_subcommand_run_after_double_dash() {
+    for name in ["get", "import"] {
+        assert_eq!(mode(&["--", name, "x"]), exec(&[], &[], &[name, "x"]));
+        assert_eq!(mode(&["--env", "A", name]), exec(&["A"], &[], &[name]));
+    }
+}

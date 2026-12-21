@@ -30,3 +30,26 @@ pub fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         .map(|(k, v)| (OsString::from(k), OsString::from(v)))
         .collect()
 }
+
+/// A fresh directory of this test's own, under the system's temporary one.
+pub fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("azukari-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        panic!("{error}");
+    }
+    dir
+}
+
+pub fn write_file(path: &std::path::Path, contents: &str) {
+    if let Err(error) = std::fs::write(path, contents) {
+        panic!("{error}");
+    }
+}
+
+pub fn read_file(path: &std::path::Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}

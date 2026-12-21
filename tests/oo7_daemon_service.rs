@@ -287,3 +287,93 @@ fn check_under_a_locked_collection_says_locked_not_missing() {
         "check called GetSecret (review M1)"
     );
 }
+
+#[test]
+fn an_imported_file_starts_its_server_with_the_key_and_the_bus_never_shows_it() {
+    let Some(service) = start_or_skip("oo7_daemon_service::import") else {
+        return;
+    };
+    let path = service.client_dir.join(".mcp.json");
+    let value = text(VALUE);
+    let before = format!(
+        r#"{{"mcpServers":{{"figma":{{"command":"sh","args":["-c","printf %s \"$FIGMA_API_KEY\""],"env":{{"FIGMA_API_KEY":"{value}"}}}}}}}}"#
+    );
+    if let Err(error) = std::fs::write(&path, before) {
+        panic!("{error}");
+    }
+    let capture = service.capture();
+    let imported = azukari(&service)
+        .args(["import", "--apply"])
+        .arg(&path)
+        .output();
+    let wire = capture.finish();
+    let imported = match imported {
+        Ok(output) => output,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(
+        imported.status.success(),
+        "{}\n{}",
+        text(&imported.stderr),
+        service.daemon_log()
+    );
+    assert!(contains(&wire, b"CreateItem"), "the capture missed it");
+    assert!(
+        !contains(&wire, VALUE),
+        "the value crossed the bus in clear"
+    );
+
+    // Start the server exactly as the file now says.
+    let file = std::fs::read(&path).unwrap_or_default();
+    assert!(!contains(&file, VALUE), "{}", text(&file));
+    let root: serde_json::Value = match serde_json::from_slice(&file) {
+        Ok(root) => root,
+        Err(error) => panic!("{error}"),
+    };
+    let server = &root["mcpServers"]["figma"];
+    assert_eq!(server["command"], "azukari");
+    let args: Vec<&str> = server["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let reference = server["env"]["FIGMA_API_KEY"].as_str().unwrap_or("");
+    let started = azukari(&service)
+        .env("FIGMA_API_KEY", reference)
+        .args(&args)
+        .output();
+    assert!(
+        started.as_ref().is_ok_and(|out| out.stdout == VALUE),
+        "{started:?}"
+    );
+
+    // The same item through `get`, which reads what `import` stored.
+    let got = azukari(&service).args(["get", reference]).output();
+    assert!(got.is_ok_and(|out| out.stdout == VALUE));
+}
+
+#[test]
+fn import_into_a_locked_keyring_leaves_the_file_as_it_was() {
+    let Some(service) = start_or_skip("oo7_daemon_service::import_locked") else {
+        return;
+    };
+    service.lock("default");
+    let path = service.client_dir.join("secrets");
+    let before = format!("GITHUB_TOKEN={}\n", text(VALUE));
+    if let Err(error) = std::fs::write(&path, &before) {
+        panic!("{error}");
+    }
+    let output = azukari(&service)
+        .args(["import", "--apply"])
+        .arg(&path)
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => panic!("{error}"),
+    };
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("\"reason\":\"locked\""), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&path).ok(), Some(before));
+}

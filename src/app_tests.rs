@@ -33,6 +33,14 @@ impl SecretStore for DropProbe {
     ) -> impl std::future::Future<Output = Result<bool, StoreError>> {
         std::future::ready(Ok(false))
     }
+
+    fn create(
+        &self,
+        _reference: &Reference,
+        _value: &SecretValue,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 fn settings() -> Settings {

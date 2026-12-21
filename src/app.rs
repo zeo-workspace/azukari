@@ -4,7 +4,9 @@
 use crate::check::check;
 use crate::cli::{self, Mode, Settings, UsageError};
 use crate::exec::hand_over;
+use crate::get;
 use crate::headers::render;
+use crate::import::import;
 use crate::log::{Level, Logger};
 use crate::resolve::{ExecPlan, plan_exec};
 use crate::store::SecretStore;
@@ -20,6 +22,8 @@ Usage:
   azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
   azukari [--allow-plain-session] --headers NAME=VALUE...
   azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
+  azukari get [--allow-plain-session] REF
+  azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
 
 Each variable named with --env must hold a reference, secret://SERVICE/ACCOUNT; it is
 replaced by the one item stored with the attributes service=SERVICE account=ACCOUNT
@@ -35,10 +39,15 @@ reference in the command's arguments is refused: arguments are readable by every
                          references may appear anywhere in a value
   check [--json]         report whether each reference resolves, never reading a value:
                          the FILEs' references, else the --env names, else the env's
+  get REF                write one value to a pipe, exactly as stored; refuses a terminal
+                         and a file
+  import FILE            show the keys FILE holds in plain text (a JSON file with
+                         mcpServers, or NAME=value lines); with --apply, move them to the
+                         keyring and leave references. --env NAME: move these variables
+                         instead of the ones that look like a key
 
-Environment: AZUKARI_TIMEOUT (seconds per lookup, default 5; raise it for a provider
-that asks for confirmation), AZUKARI_LOG (off, error, warn, info, debug; default
-error). Exit: 2 usage or resolution error, 126 not executable or exec failed, 127
+Environment: AZUKARI_TIMEOUT (seconds per lookup, default 5), AZUKARI_LOG (off, error,
+warn, info, debug; default error). Exit: 2 usage or resolution error, 126 not executable or exec failed, 127
 command not found, otherwise the command's own status.
 ";
 
@@ -91,6 +100,11 @@ pub fn main_with<S: SecretStore>(make_store: impl FnOnce(&Settings) -> S) -> Exi
         Mode::Version => {
             let version = format!("azukari {}\n", env!("CARGO_PKG_VERSION"));
             return ExitCode::from(write_out(&mut stdout, version.as_bytes(), &logger));
+        }
+        // Before the lookup: a value that may not be written is not fetched.
+        Mode::Get(_) if !get::is_private_output(&stdout) => {
+            get::log_output_refused(&logger);
+            return ExitCode::from(2);
         }
         _ => {}
     }
@@ -172,6 +186,13 @@ pub async fn run<S: SecretStore>(
             }
             Outcome::Exit(if report.ok() { 0 } else { 2 })
         }
+        Mode::Get(reference) => match get::get(&reference, store, settings.timeout, logger).await {
+            Some(value) => Outcome::Exit(write_out(stdout, &value, logger)),
+            None => Outcome::Exit(2),
+        },
+        Mode::Import(request) => {
+            Outcome::Exit(import(&request, store, settings.timeout, logger, stdout).await)
+        }
         Mode::Help | Mode::Version => Outcome::Exit(0),
     }
 }
@@ -200,6 +221,7 @@ fn set_not_dumpable() -> std::io::Result<()> {
 fn log_usage(logger: &Logger, error: &UsageError) {
     let detail = match error {
         UsageError::UnknownOption { arg }
+        | UsageError::ExtraArgument { arg }
         | UsageError::BadName { arg }
         | UsageError::DuplicateName { arg } => json!(arg),
         UsageError::MissingValue(option) => json!(option),

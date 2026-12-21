@@ -8,6 +8,26 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-21
+
+### Added
+
+- **`azukari import FILE` moves the keys a file holds in plain text to the keyring.** It reads JSON
+  with `mcpServers` (`.mcp.json`, `~/.claude.json`) and `NAME=value` files. Without `--apply` it only
+  shows what it would do. With it, each key is stored and read back before the file changes, and
+  only the places that held a key are rewritten. `--env NAME` chooses the variables.
+- **`azukari get REF` hands one value to another program through a pipe.** It refuses a terminal and
+  a file.
+
+### Changed
+
+- A program named `get` or `import` now runs as `azukari -- import`, as one named `check` does.
+
+### Fixed
+
+- The README and the help said that a longer `AZUKARI_TIMEOUT` makes azukari work with KeePassXC's
+  confirmation of each access. By KeePassXC's source code it does not: the item stays `locked`.
+
 ## [0.1.3] — 2026-12-20
 
 ### Changed

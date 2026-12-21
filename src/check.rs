@@ -1,7 +1,7 @@
 //! `check [--json] [--env NAME]... [FILE…]`: whether each reference resolves, without
 //! its value (R9). It probes — search and lock state — and never reads a secret
-//! (review M1): under `KeePassXC` every read is a confirmation prompt, and a health
-//! command that raises prompts trains the operator to approve unexpected ones.
+//! (review M1): a provider may ask the operator about every read, and a health command
+//! that raises prompts trains them to approve unexpected ones.
 //!
 //! Sources: the files given (references scanned out of their text, by line, in any
 //! format); else the variables named with `--env` (exactly what an exec would
@@ -84,7 +84,7 @@ impl Report {
 
 /// Control characters as `\u{…}`: an env name or a path must not drive the terminal
 /// (review I5). JSON output is escaped by `serde_json` already.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() {

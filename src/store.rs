@@ -90,8 +90,16 @@ pub trait SecretStore {
     ) -> impl Future<Output = Result<Option<SecretValue>, StoreError>>;
 
     /// Whether exactly one unlocked item matches, without reading its value: `check`
-    /// must not fetch secrets (under `KeePassXC` every read is a confirmation prompt).
+    /// must not fetch secrets (a provider may ask the operator about every read).
     fn probe(&self, reference: &Reference) -> impl Future<Output = Result<bool, StoreError>>;
+
+    /// Stores a new item. The caller looked first and found none; an item that appears in
+    /// between is not replaced, and the next lookup answers `Ambiguous`.
+    fn create(
+        &self,
+        reference: &Reference,
+        value: &SecretValue,
+    ) -> impl Future<Output = Result<(), StoreError>>;
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -101,10 +109,13 @@ pub use memory::InMemorySecretStore;
 mod memory {
     use super::{SecretStore, SecretValue, StoreError};
     use crate::reference::Reference;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::fmt;
+    use std::future::Future;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[derive(Clone)]
     enum Entry {
         Value(SecretValue),
         Locked,
@@ -117,8 +128,10 @@ mod memory {
     /// only for tests and the `test-support` feature, never into a release.
     #[derive(Default)]
     pub struct InMemorySecretStore {
-        entries: BTreeMap<(String, String), Entry>,
+        entries: RefCell<BTreeMap<(String, String), Entry>>,
         unavailable: bool,
+        read_only: bool,
+        garbles: bool,
         lookups: AtomicUsize,
         probes: AtomicUsize,
     }
@@ -127,7 +140,7 @@ mod memory {
         // Keys only: a value must not reach a log even through an assertion message.
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_struct("InMemorySecretStore")
-                .field("items", &self.entries.keys().collect::<Vec<_>>())
+                .field("items", &self.entries.borrow().keys().collect::<Vec<_>>())
                 .field("unavailable", &self.unavailable)
                 .finish_non_exhaustive()
         }
@@ -171,8 +184,23 @@ mod memory {
             self.with(service, account, Entry::Ambiguous(count))
         }
 
-        fn with(mut self, service: &str, account: &str, entry: Entry) -> Self {
+        /// A store that answers lookups and refuses new items.
+        #[must_use]
+        pub fn read_only(mut self) -> Self {
+            self.read_only = true;
+            self
+        }
+
+        /// A store that keeps something else than what it was given.
+        #[must_use]
+        pub fn garbling(mut self) -> Self {
+            self.garbles = true;
+            self
+        }
+
+        fn with(self, service: &str, account: &str, entry: Entry) -> Self {
             self.entries
+                .borrow_mut()
                 .insert((service.to_owned(), account.to_owned()), entry);
             self
         }
@@ -187,7 +215,7 @@ mod memory {
             self.probes.load(Ordering::Relaxed)
         }
 
-        async fn find(&self, reference: &Reference) -> Result<Option<&SecretValue>, StoreError> {
+        async fn find(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
             if self.unavailable {
                 return Err(StoreError::Unavailable(
                     "in-memory store set unavailable".into(),
@@ -197,11 +225,12 @@ mod memory {
                 reference.service().to_owned(),
                 reference.account().to_owned(),
             );
-            match self.entries.get(&key) {
+            let entry = self.entries.borrow().get(&key).cloned();
+            match entry {
                 None => Ok(None),
                 Some(Entry::Value(value)) => Ok(Some(value)),
                 Some(Entry::Locked) => Err(StoreError::Locked),
-                Some(Entry::Ambiguous(count)) => Err(StoreError::Ambiguous(*count)),
+                Some(Entry::Ambiguous(count)) => Err(StoreError::Ambiguous(count)),
                 Some(Entry::Hang) => std::future::pending().await,
             }
         }
@@ -210,14 +239,34 @@ mod memory {
     impl SecretStore for InMemorySecretStore {
         async fn lookup(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
             self.lookups.fetch_add(1, Ordering::Relaxed);
-            self.find(reference)
-                .await
-                .map(Option::<&SecretValue>::cloned)
+            self.find(reference).await
         }
 
         async fn probe(&self, reference: &Reference) -> Result<bool, StoreError> {
             self.probes.fetch_add(1, Ordering::Relaxed);
             self.find(reference).await.map(|found| found.is_some())
+        }
+
+        fn create(
+            &self,
+            reference: &Reference,
+            value: &SecretValue,
+        ) -> impl Future<Output = Result<(), StoreError>> {
+            if self.read_only {
+                let refused = StoreError::Failed("in-memory store set read-only".into());
+                return std::future::ready(Err(refused));
+            }
+            let kept = if self.garbles {
+                SecretValue::new(b"something else".to_vec())
+            } else {
+                value.clone()
+            };
+            let key = (
+                reference.service().to_owned(),
+                reference.account().to_owned(),
+            );
+            self.entries.borrow_mut().insert(key, Entry::Value(kept));
+            std::future::ready(Ok(()))
         }
     }
 }

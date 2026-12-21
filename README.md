@@ -11,7 +11,14 @@ KeePassXC, oo7-daemon) when the command starts.
 
 ## Usage
 
-Store the value once, with the standard tool:
+If the keys are already in a file, let azukari move them:
+
+```sh
+azukari import ~/.claude.json            # shows what it would do, changes nothing
+azukari import --apply ~/.claude.json    # does it
+```
+
+To set one up by hand, store the value once, with the standard tool:
 
 ```sh
 printf %s 'the-key' | secret-tool store --label 'Figma API key' service figma account api-key
@@ -44,6 +51,8 @@ without azukari), and azukari logs the variable's name once at `warn`.
 azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
 azukari [--allow-plain-session] --headers NAME=VALUE...
 azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
+azukari get [--allow-plain-session] REF
+azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
 ```
 
 - **References**: `secret://SERVICE/ACCOUNT`. The service uses `[A-Za-z0-9._-]`, the
@@ -63,22 +72,59 @@ azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
   A reference found nowhere while a collection is locked is `locked`, not `not_found`:
   oo7-daemon's locked collection hides its items from a search, so unlock first.
   References are shown as `secret://SERVICE/<sha256:…>`, never with the account.
+- **`get REF`** writes one value to a pipe, exactly as stored, for a program that takes a
+  key from another command: `GH_TOKEN=$(azukari get secret://github/pat) gh …`. It refuses a
+  terminal, where the key would stay on screen, and a file, where it would be plain text
+  again. Prefer `--env`: with `get`, the shell holds the key too.
+- **`import FILE`** moves the keys a file holds in plain text to the keyring and leaves
+  references. See [below](#moving-keys-out-of-a-file).
 - **`--allow-plain-session`** accepts a Secret Service that refuses the encrypted (DH)
   session. Without it such a provider fails with `encryption_refused`: a plain session
   carries the value across the bus in clear. KWallet's ksecretd, GNOME Keyring and
   `secret-tool` use the encrypted one.
 - `secret-tool store` stores exactly the bytes it reads: use `printf %s`, not `echo`, or
   the newline becomes part of the key.
-- A program actually named `check` runs as `azukari -- check`.
+- A program actually named `check`, `get` or `import` runs as `azukari -- import`.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300). Raise it for a provider that asks for confirmation on each read (KeePassXC): nobody approves a dialog within 5 s | `5` |
+| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300) | `5` |
 | `AZUKARI_LOG` | `off`, `error`, `warn`, `info`, `debug` — JSON lines on stderr | `error` |
 
 Exit codes: **2** usage or resolution error, **126** command not executable or exec failed
 (the log says why: `not_executable`, `too_big`, `out_of_memory`, …), **127** command not
 found, otherwise the command's own status.
+
+## Moving keys out of a file
+
+`azukari import FILE` reads two kinds of file:
+
+- **JSON with `mcpServers`**: a project's `.mcp.json`, or Claude Code's `~/.claude.json`
+  (its own servers and each project's). A key in a server's `env` becomes
+  `secret://zeo-mcp/SERVER.VARIABLE`, the name Zeo's Secrets page uses, and the server
+  starts through azukari from then on.
+- **`NAME=value` lines**: a `.env`, or a program's `secrets`. The reference is
+  `secret://FOLDER/NAME`. The program that reads the file now sees the reference, so start
+  it with `azukari --env NAME -- program`, or have it call `azukari get`.
+
+Which variables count as keys is a guess from their name and value; the first run, without
+`--apply`, shows them. `--env NAME` (repeatable) moves exactly the variables you name instead.
+
+With `--apply`, each key is stored **and read back** before the file changes, and only those
+places change: nothing is reformatted. If anything fails, or the file was saved by another
+program meanwhile, it stays as it was, and a second run picks up from there. A stored item is
+never overwritten: another value under the same name sends the new one to `NAME-2`.
+
+Know before you run it:
+
+- **No copy of the old file is kept**, because it would hold the keys. Copies that already
+  exist (backups, git history, snapshots) still do: replace those keys at their service.
+- **Close Claude Code before importing `~/.claude.json`.** It saves that file while it runs
+  and could put a key back. Running `import` again shows whether it did.
+- **The wallet must be open when a server starts.** Inside a sandbox that keeps the session
+  bus out, a server that starts through azukari does not start.
+- Keys in HTTP headers and in arguments are listed, not moved: `--headers` covers the first,
+  and an argument is readable by every user of the machine.
 
 ## Security model
 
@@ -93,13 +139,16 @@ gives the server its normal dumpability back. azukari's own copies are `zeroize`
 
 **Does not protect** against a process running as the same user: it can ask an unlocked
 Secret Service for the item directly, or read `/proc/<pid>/environ` of the server. That
-limit is the store's, not the launcher's — a provider that confirms each retrieval, or a
-sandbox that keeps the session bus out, is what closes it. azukari never unlocks or
+limit is the store's, not the launcher's; a sandbox that keeps the session bus out closes it.
+**KeePassXC's confirmation of each access does not work with azukari yet**: by its source
+code, KeePassXC shows an item nobody approved as locked and asks only when a client requests
+the unlock, which azukari never does, so the launch fails with `locked`. azukari never unlocks or
 prompts: a locked item is an error, and so is an empty value (KWallet returns one for an
 item of a locked wallet), so a launch never waits on a dialog nobody sees and never starts
 with an empty key.
 
-Never written to disk, never in argv. No network, no config file of its own.
+A value is never written to disk, and never put in argv. No network, no config file of its own.
+The only file azukari ever writes is the one given to `import --apply`.
 
 ## Dependencies
 
@@ -108,11 +157,11 @@ Never written to disk, never in argv. No network, no config file of its own.
 | `oo7` | the Secret Service client (D-Bus, the encrypted session); the crate Zed uses, packaged in bentoo as `app-crypt/oo7` |
 | `tokio` | oo7's async runtime, current-thread only; `time` for the timeout, `sync` for connecting lazily |
 | `zeroize` | wiping values after use |
-| `rustix` | `memfd_create` and file seals for `--fd`, `PR_SET_DUMPABLE`, without `unsafe` |
+| `rustix` | `memfd_create` and file seals for `--fd`, `PR_SET_DUMPABLE`, the kind of file stdout is (`get`), without `unsafe` |
 | `sha2` | the short account hash in logs and `check` (already in oo7's graph) |
-| `serde`, `serde_json` | the JSON of `--headers`, `check --json` and the logs |
+| `serde`, `serde_json` | the JSON of `--headers`, `check --json` and the logs; the files `import` reads |
 
-Arguments are parsed by hand: four modes and three options do not need a parser crate.
+Arguments are parsed by hand: six modes and four options do not need a parser crate.
 Dev-only: `zbus` (the fake Secret Service in `tests/fake`) and oo7's `unstable` feature
 (its DH key exchange and AES, so the fake can speak the encrypted session); neither adds
 a crate, and the release build does not see the feature.

@@ -27,9 +27,10 @@ locked, ambiguous or empty reference exits 2 before the command starts.
 
 It does **not** guard against a process running as the same user. Such a process can ask
 an unlocked Secret Service for the item itself, or read the server's
-`/proc/<pid>/environ` (or `/proc/<pid>/fd/N` for `--fd`). That limit belongs to the store:
-a provider that confirms each retrieval, or a sandbox that keeps the session bus out, is
-what closes it. The README's "Security model" section has the details.
+`/proc/<pid>/environ` (or `/proc/<pid>/fd/N` for `--fd`). That limit belongs to the store;
+a sandbox that keeps the session bus out is what closes it. `get` hands the value to whoever
+runs it, through a pipe only, and `import` rewrites a file you name: both act with your
+rights and give no process anything it could not already ask the keyring for. The README's "Security model" section has the details.
 
 ## Supply chain
 

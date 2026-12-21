@@ -1,16 +1,19 @@
-//! Arguments and settings. Hand-written: four modes and three options do not need a
+//! Arguments and settings. Hand-written: six modes and four options do not need a
 //! parser crate.
 //!
 //! ```text
 //! azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
 //! azukari [--allow-plain-session] --headers NAME=VALUE...
 //! azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
+//! azukari get [--allow-plain-session] REF
+//! azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
 //! azukari --help | --version
 //! ```
 //!
 //! Errors name an argument by its position, never by its text: a token pasted where an
 //! option was expected would otherwise be copied into the MCP client's log (review L4).
 
+use crate::import::Request;
 use crate::log::Level;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -35,6 +38,9 @@ pub enum Mode {
         names: Vec<OsString>,
         files: Vec<PathBuf>,
     },
+    /// One reference, as given: it is parsed when it is looked up.
+    Get(OsString),
+    Import(Request),
     Help,
     Version,
 }
@@ -48,6 +54,10 @@ pub enum UsageError {
     },
     MissingValue(&'static str),
     EmptyHeaders,
+    /// More operands than the mode takes.
+    ExtraArgument {
+        arg: usize,
+    },
     BadName {
         arg: usize,
     },
@@ -67,6 +77,7 @@ impl UsageError {
             Self::UnknownOption { .. } => "unknown_option",
             Self::MissingValue(_) => "missing_value",
             Self::EmptyHeaders => "no_headers",
+            Self::ExtraArgument { .. } => "extra_argument",
             Self::BadName { .. } => "bad_name",
             Self::DuplicateName { .. } => "duplicate_name",
             Self::BadSetting { .. } => "bad_setting",
@@ -97,7 +108,7 @@ struct Names {
 
 impl Names {
     fn add(&mut self, fd: bool, name: OsString, arg: usize) -> Result<(), UsageError> {
-        if !is_env_name(&name) {
+        if !name.to_str().is_some_and(is_env_name) {
             return Err(UsageError::BadName { arg });
         }
         if self.env.contains(&name) || self.fds.contains(&name) {
@@ -131,9 +142,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Usa
         .enumerate()
         .map(|(i, a)| (i + 1, a))
         .peekable();
-    if args.peek().is_some_and(|(_, first)| first == "check") {
+    let subcommand = args.peek().and_then(|(_, first)| {
+        ["check", "get", "import"]
+            .into_iter()
+            .find(|name| first == name)
+    });
+    if let Some(subcommand) = subcommand {
         args.next();
-        return parse_check(args);
+        return match subcommand {
+            "check" => parse_check(args),
+            "get" => parse_get(args),
+            _ => parse_import(args),
+        };
     }
     let mut names = Names::default();
     let mut allow_plain_session = false;
@@ -244,15 +264,75 @@ fn parse_check(
     })
 }
 
-/// POSIX's portable environment variable names: `[A-Za-z_][A-Za-z0-9_]*`.
-fn is_env_name(name: &OsString) -> bool {
-    name.to_str().is_some_and(|text| {
-        let mut bytes = text.bytes();
-        bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+fn parse_get(args: impl Iterator<Item = (usize, OsString)>) -> Result<Invocation, UsageError> {
+    let mut allow_plain_session = false;
+    let mut reference = None;
+    let mut options_done = false;
+    for (arg, value) in args {
+        match value.to_str() {
+            Some("--") if !options_done => options_done = true,
+            Some("--allow-plain-session") if !options_done => allow_plain_session = true,
+            Some(option) if !options_done && option.starts_with('-') => {
+                return Err(UsageError::UnknownOption { arg });
+            }
+            _ if reference.is_some() => return Err(UsageError::ExtraArgument { arg }),
+            _ => reference = Some(value),
+        }
+    }
+    Ok(Invocation {
+        mode: Mode::Get(reference.ok_or(UsageError::MissingValue("get"))?),
+        allow_plain_session,
     })
+}
+
+fn parse_import(
+    mut args: impl Iterator<Item = (usize, OsString)>,
+) -> Result<Invocation, UsageError> {
+    let mut apply = false;
+    let mut allow_plain_session = false;
+    let mut names = Names::default();
+    let mut file = None;
+    let mut options_done = false;
+    while let Some((arg, value)) = args.next() {
+        let text = if options_done { None } else { value.to_str() };
+        match text {
+            Some("--") => options_done = true,
+            Some("--apply") => apply = true,
+            Some("--allow-plain-session") => allow_plain_session = true,
+            Some(option) if name_option(option).is_some_and(|(fd, _)| !fd) => {
+                let (name, at) =
+                    if let Some(name) = name_option(option).and_then(|(_, inline)| inline) {
+                        (OsString::from(name), arg)
+                    } else {
+                        let (at, name) = args.next().ok_or(UsageError::MissingValue("--env"))?;
+                        (name, at)
+                    };
+                names.add(false, name, at)?;
+            }
+            Some(option) if option.starts_with('-') => {
+                return Err(UsageError::UnknownOption { arg });
+            }
+            _ if file.is_some() => return Err(UsageError::ExtraArgument { arg }),
+            _ => file = Some(PathBuf::from(value)),
+        }
+    }
+    Ok(Invocation {
+        mode: Mode::Import(Request {
+            apply,
+            names: names.env,
+            file: file.ok_or(UsageError::MissingValue("import"))?,
+        }),
+        allow_plain_session,
+    })
+}
+
+/// POSIX's portable environment variable names: `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn is_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Reads `AZUKARI_TIMEOUT` (seconds, decimals allowed) and `AZUKARI_LOG`. A value that
