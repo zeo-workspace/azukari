@@ -3,6 +3,7 @@
 
 use super::peer::{Peer, Process};
 use super::unpinned::unpinned;
+use super::warning::{Warning, Why};
 use crate::reference::Id;
 use crate::safe::ring::Place;
 use crate::secret::{Details, Policy};
@@ -21,10 +22,12 @@ pub struct Item {
     pub about: String,
     /// The compartment it is kept in.
     pub place: String,
+    /// It is the one for every project, whatever its name says.
+    pub shared: bool,
     pub command: String,
     pub policy: Policy,
     /// Reasons to look twice. A row with one starts unticked.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 impl Item {
@@ -41,30 +44,24 @@ impl Item {
 
         let mut warnings = Vec::new();
         if !place.covers(&purpose.folder) {
-            warnings.push(format!(
-                "It is kept for {}, and this command runs in another folder",
-                place.name
-            ));
+            warnings.push(Why::OtherFolder {
+                place: place.name.clone(),
+            });
         }
-        let elsewhere = peer.unexpected_hosts(id, &details.hosts);
-        if !elsewhere.is_empty() {
-            warnings.push(format!(
-                "It would be sent to {}, which is not among its hosts ({})",
-                elsewhere.join(", "),
-                details.hosts.join(", ")
-            ));
+        let hosts = peer.unexpected_hosts(id, &details.hosts);
+        if !hosts.is_empty() {
+            warnings.push(Why::OtherHosts {
+                hosts,
+                own: details.hosts.clone(),
+            });
         }
         if let Some(package) = unpinned(&peer.command) {
-            warnings.push(format!(
-                "{package} has no exact version: this would also approve whatever is \
-                 published next"
-            ));
+            warnings.push(Why::NoVersion { package });
         }
         if !purpose.loaders.is_empty() {
-            warnings.push(format!(
-                "{} can make this command run other code",
-                purpose.loaders.join(", ")
-            ));
+            warnings.push(Why::OtherCode {
+                variables: purpose.loaders.clone(),
+            });
         }
         Self {
             id: id.clone(),
@@ -72,9 +69,10 @@ impl Item {
             variable: details.variable.clone(),
             about: details.about(),
             place: place.name.clone(),
+            shared: place.shared,
             command: command.join(" "),
             policy,
-            warnings,
+            warnings: warnings.into_iter().map(Warning::from).collect(),
         }
     }
 
@@ -117,6 +115,19 @@ pub struct Change {
     pub lines: Vec<String>,
     /// The word on the button.
     pub action: String,
+    /// The secret, when removing it is the change: for an application that says the above in
+    /// its operator's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removes: Option<Removed>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Removed {
+    pub name: String,
+    pub about: String,
+    pub reference: String,
+    pub place: String,
+    pub shared: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

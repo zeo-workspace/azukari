@@ -115,6 +115,7 @@ fn change(session: Process) -> Change {
         title: "Remove Cloudflare token?".to_owned(),
         lines: Vec::new(),
         action: "Remove".to_owned(),
+        removes: None,
     }
 }
 
@@ -125,6 +126,7 @@ fn question(session: Process) -> Question {
         variable: "CF_TOKEN".to_owned(),
         about: String::new(),
         place: "work".to_owned(),
+        shared: false,
         command: "npx server".to_owned(),
         policy: Policy::Session,
         warnings: Vec::new(),

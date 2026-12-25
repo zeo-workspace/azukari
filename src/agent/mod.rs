@@ -23,6 +23,7 @@ mod test_broker;
 mod unlock;
 pub mod unpinned;
 pub mod vault;
+pub mod warning;
 pub mod watch;
 mod weigh;
 pub mod window;

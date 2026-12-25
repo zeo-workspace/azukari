@@ -33,7 +33,7 @@ fn a_program_is_the_file_on_the_askers_path() {
 fn a_variable_that_leads_to_other_code_changes_the_digest() {
     let plain = os(&["PATH=/usr/bin", "EDITOR=vi"]);
     assert_eq!(digest(&plain), digest(&os(&["EDITOR=ed", "PATH=/usr/bin"])));
-    assert_eq!(loaders(&plain), [""; 0]);
+    assert_eq!(loaders(&plain, true), [""; 0]);
     for (more, named) in [
         ("NODE_OPTIONS=--require /a.js", &["NODE_OPTIONS"][..]),
         (
@@ -47,8 +47,45 @@ fn a_variable_that_leads_to_other_code_changes_the_digest() {
         let mut changed = plain.clone();
         changed.push(more.into());
         assert_ne!(digest(&plain), digest(&changed), "{more}");
-        assert_eq!(loaders(&changed), named, "{more}");
+        assert_eq!(loaders(&changed, true), named, "{more}");
     }
+}
+
+/// Gentoo sets the first for every program, and azukari warned in every window.
+#[test]
+fn a_settings_file_only_root_writes_is_no_news() {
+    let named = |entry: &str| loaders(&os(&[entry]), true);
+    for own in ["/etc/npm/npmrc", "/etc/passwd", "/usr"] {
+        assert_eq!(
+            named(&format!("NPM_CONFIG_GLOBALCONFIG={own}")),
+            [""; 0],
+            "{own}"
+        );
+    }
+    // Another set of files behind the same path (`unshare --mount`).
+    let elsewhere = os(&["NPM_CONFIG_GLOBALCONFIG=/etc/npm/npmrc"]);
+    assert_eq!(loaders(&elsewhere, false), ["NPM_CONFIG_GLOBALCONFIG"]);
+    // An approval still ends when it changes.
+    assert_ne!(digest(&elsewhere), digest(&[]));
+
+    let dir = temp_dir("settings");
+    let link = dir.join("link");
+    std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+    for theirs in [
+        dir.join("npmrc").display().to_string(),
+        link.display().to_string(),
+        "/tmp/npmrc".to_owned(),
+        "npmrc".to_owned(),
+        "/etc/../tmp/npmrc".to_owned(),
+    ] {
+        assert_eq!(
+            named(&format!("NPM_CONFIG_GLOBALCONFIG={theirs}")),
+            ["NPM_CONFIG_GLOBALCONFIG"],
+            "{theirs}"
+        );
+    }
+    // Root's own library is still code the operator did not ask for.
+    assert_eq!(named("LD_PRELOAD=/usr/lib/libc.so"), ["LD_PRELOAD"]);
 }
 
 /// The security review of 0.3: the first of two was read, and the command got the second.
@@ -59,7 +96,7 @@ fn a_variable_given_twice_hides_nothing() {
     let turned = os(&["NODE_OPTIONS=--require /a.js", "NODE_OPTIONS="]);
     assert_ne!(digest(&once), digest(&twice));
     assert_ne!(digest(&turned), digest(&twice));
-    assert_eq!(loaders(&twice), ["NODE_OPTIONS"]);
+    assert_eq!(loaders(&twice, true), ["NODE_OPTIONS"]);
     assert_eq!(
         lookup(&os(&["PATH=/a", "PATH=/b"]), "PATH"),
         Some(OsStr::new("/b"))

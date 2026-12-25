@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::peer::Process;
+use crate::agent::warning::Why;
 use crate::secret::Policy;
 use crate::test_util::{id, program, temp_dir};
 
@@ -12,9 +13,17 @@ fn item() -> Item {
         variable: "CLOUDFLARE_API_TOKEN".into(),
         about: "cloudflare · example.com".into(),
         place: "site".into(),
+        shared: false,
         command: "/usr/bin/npx figma\n[azukari:zzzzzzzz]".into(),
         policy: Policy::Each,
-        warnings: vec!["first".into(), "second".into()],
+        warnings: ["first", "second"]
+            .map(|package| {
+                Why::NoVersion {
+                    package: package.into(),
+                }
+                .into()
+            })
+            .into(),
     }
 }
 
@@ -38,6 +47,7 @@ fn change() -> Change {
         title: "Remove DNS?".into(),
         lines: vec!["a\nb".into()],
         action: "Remove".to_owned(),
+        removes: None,
     }
 }
 
@@ -50,7 +60,8 @@ fn a_row_says_what_the_command_line_does_not() {
         "CLOUDFLARE_API_TOKEN · cloudflare · example.com · site"
     );
     assert_eq!(row["note"], "Asked every time");
-    assert_eq!(row["warning"], "first. second");
+    let warning = row["warning"].as_str().unwrap();
+    assert!(warning.starts_with("first has") && warning.contains(". second has"));
     assert!(!row["command"].as_str().unwrap().contains('\n'));
     // A secret without a name is called by its variable, once.
     let mut unnamed = item();

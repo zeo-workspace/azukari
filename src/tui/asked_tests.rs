@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::peer::Process;
+use crate::agent::warning::Why;
 use crate::agent::window::{Change, Item, Question};
 use crate::secret::Policy;
 use crate::test_util::id;
@@ -13,9 +14,18 @@ fn item(title: &str, warnings: &[&str]) -> Item {
         variable: "KEY".to_owned(),
         about: String::new(),
         place: "work".to_owned(),
+        shared: false,
         command: "npx server".to_owned(),
         policy: Policy::Session,
-        warnings: warnings.iter().map(|&text| text.to_owned()).collect(),
+        warnings: warnings
+            .iter()
+            .map(|&package| {
+                Why::NoVersion {
+                    package: package.to_owned(),
+                }
+                .into()
+            })
+            .collect(),
     }
 }
 
@@ -41,6 +51,7 @@ fn change() -> Asking {
         title: "Remove?".to_owned(),
         lines: Vec::new(),
         action: "Remove".to_owned(),
+        removes: None,
     })
 }
 

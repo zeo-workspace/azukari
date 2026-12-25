@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 
 /// Variables that make a program load code, or fetch it from elsewhere. The window names
 /// the ones that are set.
@@ -44,6 +44,15 @@ const LOADERS: [&str; 33] = [
     "OPENSSL_CONF",
     "ELECTRON_RUN_AS_NODE",
     "ZDOTDIR",
+];
+
+/// Those of them that name a settings file or folder. One that only root can write is the
+/// system's own and no news: Gentoo sets `NPM_CONFIG_GLOBALCONFIG=/etc/npm/npmrc` for
+/// everyone, and a warning in every window is one nobody reads.
+const SETTINGS: [&str; 3] = [
+    "NPM_CONFIG_GLOBALCONFIG",
+    "NPM_CONFIG_PREFIX",
+    "OPENSSL_CONF",
 ];
 
 /// Everyday variables that can lead a program to other code or another server too. They
@@ -110,16 +119,41 @@ fn upper(name: &OsStr) -> String {
 }
 
 /// The code-loading variables that are set, by name. Each occurrence counts: which one a
-/// program would read is not for this list to guess.
-pub fn loaders(environ: &[OsString]) -> Vec<String> {
+/// program would read is not for this list to guess. `sees_our_files`: a path means the same
+/// file to the asker as to this process, which a mount namespace of its own would change.
+pub fn loaders(environ: &[OsString], sees_our_files: bool) -> Vec<String> {
     let mut found: Vec<String> = pairs(environ)
         .filter(|(_, value)| !value.is_empty())
-        .map(|(name, _)| upper(name))
-        .filter(|name| LOADERS.contains(&name.as_str()))
+        .map(|(name, value)| (upper(name), value))
+        .filter(|(name, value)| {
+            LOADERS.contains(&name.as_str())
+                && !(sees_our_files
+                    && SETTINGS.contains(&name.as_str())
+                    && only_root_writes(Path::new(value)))
+        })
+        .map(|(name, _)| name)
         .collect();
     found.sort();
     found.dedup();
     found
+}
+
+/// Whether only root can put something at `path`, or change what is there: true too for a file
+/// that does not exist in a folder of root's. A path with a link in it is not looked into.
+fn only_root_writes(path: &Path) -> bool {
+    let Some(there) = path
+        .ancestors()
+        .find(|part| part.symlink_metadata().is_ok())
+    else {
+        return false;
+    };
+    path.components()
+        .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+        && there.canonicalize().is_ok_and(|real| real == there)
+        && there.ancestors().all(|part| {
+            part.metadata()
+                .is_ok_and(|meta| meta.uid() == 0 && meta.permissions().mode() & 0o022 == 0)
+        })
 }
 
 /// Digest of every variable that can change which code runs, each occurrence included.

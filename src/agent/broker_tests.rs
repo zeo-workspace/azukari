@@ -33,7 +33,11 @@ fn several_servers_get_one_password_and_one_window() {
         .items
         .iter()
         .find(|item| item.command.ends_with(" one"));
-    assert!(warned.unwrap().warnings[0].starts_with("one has no exact version"));
+    assert!(
+        warned.unwrap().warnings[0]
+            .text
+            .starts_with("one has no exact version")
+    );
 }
 
 #[test]
@@ -309,7 +313,7 @@ fn a_secret_of_another_project_is_asked_about_every_time() {
     assert!(scene.known(&request).is_none());
     let item = &scene.questions()[0].items[0];
     assert_eq!(item.policy, Policy::Each);
-    assert!(item.warnings[0].contains("another folder"), "{item:?}");
+    assert!(item.warnings[0].text.contains("another folder"), "{item:?}");
 }
 
 #[test]
@@ -324,7 +328,7 @@ fn a_shared_secret_is_at_home_in_every_project() {
     let request = scene.asks("server", &[0]);
     scene.decide(&request);
     assert!(scene.known(&request).is_some());
-    assert_eq!(scene.questions()[0].items[0].warnings, [""; 0]);
+    assert_eq!(scene.questions()[0].items[0].warnings, []);
 }
 
 /// kekkai puts a value in the requests to one host. Another host than the secret's own is
@@ -354,7 +358,7 @@ fn a_host_the_secret_is_not_for_is_asked_about_every_time() {
     scene.decide(&strange);
     assert!(scene.known(&strange).is_none());
     let warnings = &scene.questions()[1].items[0].warnings;
-    assert!(warnings[0].contains("example.net"), "{warnings:?}");
+    assert!(warnings[0].text.contains("example.net"), "{warnings:?}");
 }
 
 #[test]

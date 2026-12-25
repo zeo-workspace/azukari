@@ -137,6 +137,7 @@ fn a_secret_moves_to_another_project_and_keeps_its_id() {
     );
     assert_eq!(scene.decide(&scene.asks("server", &[0])), ["value of A"]);
     assert_eq!(scene.questions()[0].items[0].place, "shared");
+    assert!(scene.questions()[0].items[0].shared);
 }
 
 #[test]
@@ -154,6 +155,11 @@ fn removing_is_asked_about_and_then_nothing_finds_it() {
     assert!(
         change.lines[0].contains(&format!("[azukari:A:{id}]")),
         "{change:?}"
+    );
+    let removed = change.removes.as_ref().unwrap();
+    assert_eq!(
+        (removed.name.as_str(), removed.place.as_str()),
+        ("A", "work")
     );
     assert!(scene.broker.remove(&me, id).is_err());
     assert_eq!(scene.decide(&scene.asks("server", &[0])), ["absent"]);

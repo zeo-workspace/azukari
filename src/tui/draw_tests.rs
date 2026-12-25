@@ -3,6 +3,7 @@ use super::super::state::What;
 use super::*;
 use crate::agent::peer::Process;
 use crate::agent::seat::ToSeat;
+use crate::agent::warning::{Warning, Why};
 use crate::agent::window::{Item, PasswordFor};
 use crate::agent::wire::{Reply, WireOpen, WirePlace, WireStatus};
 use crate::safe::ring::Place;
@@ -69,17 +70,20 @@ fn ask(app: &mut App, question: Asking) {
 }
 
 fn question(command: &str) -> Asking {
-    let item = |title: &str, warnings: Vec<String>| Item {
+    let item = |title: &str, warnings: Vec<Warning>| Item {
         id: id("k7m2q9x4"),
         title: title.to_owned(),
         variable: "CF_TOKEN".to_owned(),
         about: "cloudflare · example.com".to_owned(),
         place: "work".to_owned(),
+        shared: false,
         command: command.to_owned(),
         policy: Policy::Each,
         warnings,
     };
-    let warning = "LD_PRELOAD can make this command run other code".to_owned();
+    let warning = Warning::from(Why::OtherCode {
+        variables: vec!["LD_PRELOAD".to_owned()],
+    });
     Asking::Release(Question {
         session: SESSION,
         program: "zeo".to_owned(),
@@ -194,6 +198,7 @@ fn a_change_shows_its_lines_and_what_the_key_does() {
         title: "Remove Cloudflare?".to_owned(),
         lines: vec!["It is asked for by 2 commands".to_owned()],
         action: "Remove".to_owned(),
+        removes: None,
     };
     ask(&mut app, Asking::Change(change));
     let shown = screen(&app, 80, 12);

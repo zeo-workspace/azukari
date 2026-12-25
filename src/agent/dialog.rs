@@ -92,12 +92,13 @@ fn row(item: &Item) -> Value {
         .filter(|text| !text.is_empty() && **text != item.title)
         .map(|text| visible(text))
         .collect();
+    let warnings: Vec<&str> = item.warnings.iter().map(|one| one.text.as_str()).collect();
     json!({
         "name": visible(&item.title),
         "about": about.join(" · "),
         "command": visible(&item.command),
         "note": item.note(),
-        "warning": visible(&item.warnings.join(". ")),
+        "warning": visible(&warnings.join(". ")),
     })
 }
 

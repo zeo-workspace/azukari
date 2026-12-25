@@ -191,6 +191,11 @@ stdout  {"dismissed":true}
 - `items` in the answer are positions; none of them is a no. `lasts` is `once`, `session` or `hour`.
 - A question may also be `{"change":{"title":…,"lines":[…],"action":…}}`, answered with
   `{"change":true}`.
+- What azukari says is in English. For your own words, a `release` item says with `shared` that its
+  safe is the one for every project, and each of its `warnings` has, besides `text`, a `why`:
+  `other_folder` (`place`), `other_hosts` (`hosts`, `own`), `no_version` (`package`) or `other_code`
+  (`variables`). A removal has `removes` (`name`, `about`, `reference`, `place`, `shared`). Show the
+  `text` of a `why` you do not know.
 - `over` means that nobody waits for that answer any more, and `dismissed` that the operator did
   not give the password: do not attach again by yourself. Any other end is the agent's own
   (`azukari lock`, an upgrade).

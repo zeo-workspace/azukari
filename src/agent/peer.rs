@@ -146,6 +146,13 @@ impl OwnBinary {
     }
 }
 
+/// Whether `pid` has the files this process has: anyone can start a program with others in
+/// their place (`unshare --mount`).
+fn sees_our_files(pid: i32) -> bool {
+    let of = |who: &str| std::fs::read_link(format!("/proc/{who}/ns/mnt")).ok();
+    of("self").is_some_and(|own| of(&pid.to_string()) == Some(own))
+}
+
 /// Reads everything about `pid`, which has just sent a message and waits for the answer.
 /// It must still be readable, which azukari arranges before it asks (`client.rs`).
 pub fn identify(pid: i32, own: &OwnBinary) -> Result<Peer, PeerError> {
@@ -202,7 +209,7 @@ pub fn identify(pid: i32, own: &OwnBinary) -> Result<Peer, PeerError> {
             interpreter,
             identity: jail::identity(&text),
             environment: digest(&environ),
-            loaders: around::loaders(&environ),
+            loaders: around::loaders(&environ, sees_our_files(pid)),
         },
         // Only a jail azukari itself starts gets the value the way its options say.
         sends: if handed {

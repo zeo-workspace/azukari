@@ -344,7 +344,7 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
             .map(String::as_str)
             .filter(|text| !text.is_empty() && *text != item.title)
             .collect();
-        let warnings = item.warnings.iter().map(|text| format!("! {text}"));
+        let warnings = item.warnings.iter().map(|one| format!("! {}", one.text));
         // The command whole, never cut: the end is where a bad one would hide.
         let texts = [
             (about.join(" · "), Style::Dim),

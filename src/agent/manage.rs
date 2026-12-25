@@ -9,7 +9,7 @@ use super::peer::Peer;
 use super::unlock::around;
 use super::vault::{Found, Wanted};
 use super::weigh::hash;
-use super::window::{Change, PasswordFor, Prompter};
+use super::window::{Change, PasswordFor, Prompter, Removed};
 use super::wire::{WirePlace, WireSecret};
 use crate::reference::Id;
 use crate::safe::ring::Place;
@@ -112,6 +112,7 @@ impl<P: Prompter> Broker<P> {
                 title: format!("Change {}?", old.title()),
                 lines,
                 action: "Change".to_owned(),
+                removes: None,
             })?
         {
             return Ok(false);
@@ -144,23 +145,31 @@ impl<P: Prompter> Broker<P> {
         let Some((details, place)) = self.for_change(peer, id, None)? else {
             return Ok(false);
         };
+        let removed = Removed {
+            name: details.title().to_owned(),
+            about: details.about(),
+            reference: format!("[azukari:{}:{id}]", details.variable),
+            place: place.name.clone(),
+            shared: place.shared,
+        };
         let mut lines = vec![
-            format!("[azukari:{}:{id}]", details.variable),
-            format!("Safe: {}", place.name),
+            removed.reference.clone(),
+            format!("Safe: {}", removed.place),
             "Whatever refers to it stops working. It stays in the safe's recycle bin until \
              you empty that in KeePassXC."
                 .to_owned(),
         ];
-        if !details.about().is_empty() {
-            lines.insert(0, details.about());
+        if !removed.about.is_empty() {
+            lines.insert(0, removed.about.clone());
         }
         self.introduce(peer.session)?;
         let yes = self.prompter.confirm(&Change {
             session: peer.session,
             program: peer.session_name.clone(),
-            title: format!("Remove {}?", details.title()),
+            title: format!("Remove {}?", removed.name),
             lines,
             action: "Remove".to_owned(),
+            removes: Some(removed),
         })?;
         if yes {
             self.state().vault.remove(id).map_err(|e| said(&e))?;

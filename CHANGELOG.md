@@ -34,7 +34,8 @@ project.
 - **`azukari list`, `edit` and `rm`.** A change is shown before it is made.
 - **`azukari attach`**: an application can show the questions of the commands it starts in its own
   interface. The operator allows it with the password, which the application never sees and which
-  is asked for with the first question, not before.
+  is asked for with the first question, not before. What azukari says comes in
+  English and as data, so the application can word it in its operator's language.
 - **GTK 4 windows** on GNOME, beside the Kirigami ones on Plasma.
 - azukari understands kekkai's `--secret VARIABLE=host`: a key that would go to a host that is not
   among its own is asked about every time.
@@ -46,6 +47,9 @@ project.
 - `azukari add` takes the variable and prints the reference; it took the reference before.
 - A command outside the project a key belongs to is asked about every time.
 - A question about keys that are asked for every time no longer offers how long to release them.
+- `NPM_CONFIG_GLOBALCONFIG`, `NPM_CONFIG_PREFIX` and `OPENSSL_CONF` are no longer warned about when
+  only root can write what they name. Gentoo sets the first for every program, so every window had
+  the warning.
 - `--headers` writes to a pipe only, as `get` does: not to a terminal, nor to a file.
 - azukari introduces itself to the agent before it reads a password or a value, and not after.
 
