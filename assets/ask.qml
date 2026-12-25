@@ -159,7 +159,8 @@ Kirigami.AbstractApplicationWindow {
                                 text: row.modelData.about
                             }
 
-                            // Whole, never cut: the end is where a bad command would hide.
+                            // Whole, never cut: the end is where a bad command would hide. For
+                            // a jail this is the program inside, and its options are below.
                             QQC2.Label {
                                 Layout.fillWidth: true
                                 Layout.rightMargin: parent.tick
@@ -168,6 +169,36 @@ Kirigami.AbstractApplicationWindow {
                                 font.family: "monospace"
                                 opacity: 0.75
                                 text: row.modelData.command
+                            }
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                opacity: 0.75
+                                text: row.modelData.jail
+                            }
+
+                            QQC2.ToolButton {
+                                id: options
+
+                                visible: row.modelData.options !== ""
+                                checkable: true
+                                icon.name: checked ? "go-down-symbolic" : "go-next-symbolic"
+                                text: row.modelData.count
+                            }
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                visible: options.checked
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                font.family: "monospace"
+                                opacity: 0.75
+                                text: row.modelData.options
                             }
 
                             QQC2.Label {

@@ -4,7 +4,7 @@ use super::*;
 use crate::agent::peer::Process;
 use crate::agent::seat::ToSeat;
 use crate::agent::warning::{Warning, Why};
-use crate::agent::window::{Item, PasswordFor};
+use crate::agent::window::{Item, Jailed, PasswordFor};
 use crate::agent::wire::{Reply, WireOpen, WirePlace, WireStatus};
 use crate::safe::ring::Place;
 use crate::secret::{Day, Details};
@@ -78,6 +78,7 @@ fn question(command: &str) -> Asking {
         place: "work".to_owned(),
         shared: false,
         command: command.to_owned(),
+        jailed: None,
         policy: Policy::Each,
         warnings,
     };
@@ -143,6 +144,37 @@ fn a_question_shows_the_whole_command_and_its_warnings() {
         assert!(joined.contains("zeoasksfor2secrets"));
         assert!(joined.contains("rrelease1"), "{joined}");
     }
+}
+
+#[test]
+fn a_jails_options_are_counted_and_shown_when_asked_for() {
+    let Asking::Release(mut question) = question("/usr/bin/kekkai --exec -- agent") else {
+        panic!("not a release");
+    };
+    question.items[0].jailed = Some(Jailed {
+        runs: "/usr/bin/agent".to_owned(),
+        jail: "/usr/bin/kekkai".to_owned(),
+        hosts: vec!["api.cloudflare.com".to_owned()],
+        options: vec!["--exec".to_owned(), "--map /srv".to_owned()],
+    });
+    let mut app = app(1);
+    ask(&mut app, Asking::Release(question));
+    let shown = screen(&app, 100, 40).join("\n");
+    for part in [
+        "      /usr/bin/agent",
+        "which keeps the value and sends it to api.cloudflare.com",
+        "2 options of the jail",
+        "o options",
+        // The other one is no jail to azukari, and is whole.
+        "/usr/bin/kekkai --exec -- agent",
+    ] {
+        assert!(shown.contains(part), "{part}\n{shown}");
+    }
+    assert!(!shown.contains("--map /srv"), "{shown}");
+    let later = Instant::now() + std::time::Duration::from_secs(2);
+    app.on_key(&Key::Char('o'), later);
+    let shown = screen(&app, 100, 40).join("\n");
+    assert!(shown.contains("--map /srv"), "{shown}");
 }
 
 #[test]

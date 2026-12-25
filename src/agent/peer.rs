@@ -57,7 +57,7 @@ pub struct Peer {
     /// The whole command line, to show.
     pub command: Vec<String>,
     /// For a jail: which secrets it sends, and where.
-    pub sends: Vec<(Id, Vec<String>)>,
+    pub sends: Vec<jail::Sent>,
     pub seat: Option<SeatKind>,
 }
 
@@ -80,8 +80,8 @@ impl Peer {
         }
         self.sends
             .iter()
-            .filter(|(sent, _)| sent == id)
-            .flat_map(|(_, hosts)| hosts)
+            .filter(|sent| sent.id == *id)
+            .flat_map(|sent| &sent.hosts)
             .filter(|host| !expected.contains(host))
             .cloned()
             .collect()

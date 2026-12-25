@@ -37,8 +37,11 @@ project.
   is asked for with the first question, not before. What azukari says comes in
   English and as data, so the application can word it in its operator's language.
 - **GTK 4 windows** on GNOME, beside the Kirigami ones on Plasma.
-- azukari understands kekkai's `--secret VARIABLE=host`: a key that would go to a host that is not
-  among its own is asked about every time.
+- **azukari understands the command line of kekkai** (and of ai-jail). The question shows first the
+  program that runs inside the jail and where the jail sends the key; the jail's own options, some
+  forty of them when Zeo starts it, open with a click (`o` in the terminal). A key that would go to a
+  host that is not among its own is asked about every time. A line with an option azukari does not
+  know is shown whole.
 
 ### Changed
 

@@ -128,6 +128,7 @@ fn question(session: Process) -> Question {
         place: "work".to_owned(),
         shared: false,
         command: "npx server".to_owned(),
+        jailed: None,
         policy: Policy::Session,
         warnings: Vec::new(),
     };

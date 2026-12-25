@@ -361,6 +361,59 @@ fn a_host_the_secret_is_not_for_is_asked_about_every_time() {
     assert!(warnings[0].text.contains("example.net"), "{warnings:?}");
 }
 
+/// What Zeo starts: some forty options, and the program after them.
+#[test]
+fn a_jail_is_asked_about_by_what_runs_inside() {
+    let scene = scene_with(
+        "broker-jailed",
+        &[(project("/work"), Details::for_variable("KEY"))],
+    );
+    scene.passwords(&[Some(PASSWORD)]).decisions(vec![
+        yes(&[0], Scope::Session),
+        yes(&[0], Scope::Once),
+        yes(&[0], Scope::Once),
+        yes(&[0], Scope::Once),
+    ]);
+    let ask = |line: &str, change: fn(&mut Peer)| {
+        let mut request = scene.asks(line, &[0]);
+        let environ = [format!("KEY={}", scene.reference(0)).into()];
+        let peer = &mut request.peer;
+        peer.sends = jail::sends(&peer.command, &environ);
+        peer.purpose.identity = jail::identity(&peer.command);
+        peer.purpose.program = "/usr/bin/kekkai".into();
+        change(peer);
+        scene.decide(&request);
+        scene.questions().last().unwrap().items[0].clone()
+    };
+    let as_it_is: fn(&mut Peer) = |_| {};
+    let line = "kekkai --map /srv --secret KEY=x.example --egress-log /l/1 -- npx agent";
+    let item = ask(line, as_it_is);
+    let jailed = item.jailed.as_ref().unwrap();
+    assert_eq!(item.runs(), "npx agent");
+    assert_eq!(jailed.jail, "/usr/bin/kekkai");
+    assert_eq!(jailed.hosts, ["x.example"]);
+    let options = ["--map /srv", "--secret KEY=x.example", "--egress-log /l/1"];
+    assert_eq!(jailed.options, options);
+    assert!(item.command.ends_with(&line[7..]), "{}", item.command);
+    // The package inside is looked at too.
+    assert!(item.warnings[0].text.contains("agent"), "{item:?}");
+
+    // Whole, when the file is no jail or something else runs it.
+    let other: [fn(&mut Peer); 2] = [
+        |peer| peer.purpose.program = "/tmp/other".into(),
+        |peer| peer.purpose.interpreter = Some("/bin/sh".into()),
+    ];
+    for change in other {
+        assert_eq!(ask("kekkai --exec -- tool", change).jailed, None);
+    }
+    // The name of the log is the value of `--mask`, and /bin/x would run: another command.
+    ask("kekkai --mask --egress-log /bin/x -- agent", as_it_is);
+    let asked = scene.questions().len();
+    let item = ask("kekkai --mask --egress-log /bin/y -- agent", as_it_is);
+    assert_eq!(scene.questions().len(), asked + 1);
+    assert_eq!(item.runs(), "/bin/y -- agent");
+}
+
 #[test]
 fn an_expired_secret_is_not_released() {
     let details = Details {

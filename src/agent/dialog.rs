@@ -3,7 +3,7 @@
 //! names only, and answer with one line that starts with a word made for that question.
 
 use super::screen::{ANSWER_TIME, command, end, line_to_window};
-use super::window::{Change, Decision, Item, Question, Scope};
+use super::window::{Change, Decision, Item, Jailed, Question, Scope};
 use crate::check::escape as visible;
 use crate::exec::sealed_memfd;
 use serde::Deserialize;
@@ -93,10 +93,19 @@ fn row(item: &Item) -> Value {
         .map(|text| visible(text))
         .collect();
     let warnings: Vec<&str> = item.warnings.iter().map(|one| one.text.as_str()).collect();
+    let jailed = item.jailed.as_ref();
+    let options: Vec<String> = jailed
+        .iter()
+        .flat_map(|jailed| &jailed.options)
+        .map(|option| visible(option))
+        .collect();
     json!({
         "name": visible(&item.title),
         "about": about.join(" · "),
-        "command": visible(&item.command),
+        "command": visible(item.runs()),
+        "jail": jailed.map_or_else(String::new, |jailed| visible(&jailed.about())),
+        "count": jailed.map_or_else(String::new, Jailed::count),
+        "options": options.join("\n"),
         "note": item.note(),
         "warning": visible(&warnings.join(". ")),
     })

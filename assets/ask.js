@@ -115,8 +115,11 @@ for (const item of request.items ?? []) {
     texts.append(label(item.name, ['heading']));
     if (item.about !== '')
         texts.append(label(item.about, ['dim-label']));
-    // Whole, never cut: the end is where a bad command would hide.
+    // Whole, never cut: the end is where a bad command would hide. For a jail this is the
+    // program inside, and its options are below the row.
     texts.append(label(item.command, ['monospace'], Pango.WrapMode.CHAR));
+    if (item.jail !== '')
+        texts.append(label(item.jail, ['dim-label'], Pango.WrapMode.CHAR));
     if (item.note !== '')
         texts.append(label(item.note, ['dim-label']));
     if (item.warning !== '')
@@ -126,6 +129,16 @@ for (const item of request.items ?? []) {
     tick.connect('toggled', refresh);
     ticks.push(tick);
     rows.append(tick);
+    if (item.options !== '') {
+        const options = new Gtk.Expander({
+            label: item.count,
+            child: label(item.options, ['monospace', 'dim-label'], Pango.WrapMode.CHAR),
+            margin_start: 30,
+        });
+        // A window keeps its size when what is in it grows.
+        options.connect('notify::expanded', () => window.set_default_size(640, -1));
+        rows.append(options);
+    }
 }
 for (const line of request.lines ?? [])
     rows.append(label(line));

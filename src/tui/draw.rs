@@ -344,17 +344,21 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
             .map(String::as_str)
             .filter(|text| !text.is_empty() && *text != item.title)
             .collect();
-        let warnings = item.warnings.iter().map(|one| format!("! {}", one.text));
         // The command whole, never cut: the end is where a bad one would hide.
-        let texts = [
+        let mut texts = vec![
             (about.join(" · "), Style::Dim),
-            (item.command.clone(), Style::Plain),
-            (item.note().to_owned(), Style::Dim),
+            (item.runs().to_owned(), Style::Plain),
         ];
-        for (text, style) in texts
-            .into_iter()
-            .chain(warnings.map(|w| (w, Style::Warning)))
-        {
+        if let Some(jailed) = &item.jailed {
+            texts.push((jailed.about(), Style::Dim));
+            texts.push((jailed.count(), Style::Dim));
+            let options = jailed.options.iter().filter(|_| asked.options);
+            texts.extend(options.map(|option| (format!("  {option}"), Style::Dim)));
+        }
+        texts.push((item.note().to_owned(), Style::Dim));
+        let warnings = item.warnings.iter().map(|one| format!("! {}", one.text));
+        texts.extend(warnings.map(|text| (text, Style::Warning)));
+        for (text, style) in texts {
             let text = escape(&text);
             for line in wrap(&text, columns.saturating_sub(6))
                 .iter()
@@ -376,6 +380,9 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
         let choices: Vec<String> = choices.collect();
         below.push((format!("Release for  {}", choices.join("  ")), Style::Plain));
         keys.push_str(" · ← → how long");
+    }
+    if question.items.iter().any(|item| item.jailed.is_some()) {
+        keys.push_str(" · o options");
     }
     below.push((
         format!("r release {chosen}  ·  d deny (also Esc)"),

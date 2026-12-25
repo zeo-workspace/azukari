@@ -27,6 +27,8 @@ pub struct Asked {
     pub at: usize,
     /// A position in `LASTS`.
     pub lasts: usize,
+    /// Whether the options of a jail are shown.
+    pub options: bool,
     /// For a password.
     pub input: Input,
     /// The first of two, for a new safe's password.
@@ -53,6 +55,7 @@ impl Asked {
             ticks,
             at: 0,
             lasts: 0,
+            options: false,
             input: Input::hidden(),
             first: None,
             unequal: false,
@@ -104,6 +107,7 @@ impl Asked {
             }
             Key::Right => self.lasts = (self.lasts + 1) % LASTS.len(),
             Key::Left => self.lasts = (self.lasts + LASTS.len() - 1) % LASTS.len(),
+            Key::Char('o') => self.options = !self.options,
             Key::Char('r') if self.ticks.contains(&true) => {
                 return Some(self.release(|tick| tick));
             }

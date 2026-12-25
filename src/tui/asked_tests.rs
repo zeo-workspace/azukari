@@ -16,6 +16,7 @@ fn item(title: &str, warnings: &[&str]) -> Item {
         place: "work".to_owned(),
         shared: false,
         command: "npx server".to_owned(),
+        jailed: None,
         policy: Policy::Session,
         warnings: warnings
             .iter()

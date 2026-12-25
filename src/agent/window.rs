@@ -1,6 +1,7 @@
 //! What the operator is asked, whoever shows it: a window, a terminal or a program that
 //! stands in for them.
 
+use super::jail;
 use super::peer::{Peer, Process};
 use super::unpinned::unpinned;
 use super::warning::{Warning, Why};
@@ -24,7 +25,11 @@ pub struct Item {
     pub place: String,
     /// It is the one for every project, whatever its name says.
     pub shared: bool,
+    /// Whole, as it runs.
     pub command: String,
+    /// The same for a jail, whose options are many and hide what matters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jailed: Option<Jailed>,
     pub policy: Policy,
     /// Reasons to look twice. A row with one starts unticked.
     pub warnings: Vec<Warning>,
@@ -55,7 +60,8 @@ impl Item {
                 own: details.hosts.clone(),
             });
         }
-        if let Some(package) = unpinned(&peer.command) {
+        let inside = jail::read(&peer.command).map(|line| line.inside);
+        if let Some(package) = unpinned(inside.unwrap_or(&peer.command)) {
             warnings.push(Why::NoVersion { package });
         }
         if !purpose.loaders.is_empty() {
@@ -71,6 +77,7 @@ impl Item {
             place: place.name.clone(),
             shared: place.shared,
             command: command.join(" "),
+            jailed: Jailed::new(peer, id),
             policy,
             warnings: warnings.into_iter().map(Warning::from).collect(),
         }
@@ -83,6 +90,78 @@ impl Item {
             Policy::Project => "Remembered for this folder and command",
             Policy::Each => "Asked every time",
             Policy::EachPassword => "Asked every time, with the password",
+        }
+    }
+
+    /// What runs in the end.
+    pub fn runs(&self) -> &str {
+        self.jailed
+            .as_ref()
+            .map_or(&self.command, |jailed| &jailed.runs)
+    }
+}
+
+/// A jail's command line in the order a person needs it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Jailed {
+    /// The program inside, with its arguments.
+    pub runs: String,
+    /// The file the jail runs from.
+    pub jail: String,
+    /// Where the jail sends the value, which it keeps from the program inside. None: the
+    /// program gets the value.
+    pub hosts: Vec<String>,
+    /// The jail's own options, each with its value.
+    pub options: Vec<String>,
+}
+
+impl Jailed {
+    /// `None` for what is shown whole: another command, a line azukari does not understand,
+    /// and a jail that is not the file it is called by.
+    fn new(peer: &Peer, id: &Id) -> Option<Self> {
+        let purpose = &peer.purpose;
+        let jail = purpose.program.display().to_string();
+        if !purpose.handed || purpose.interpreter.is_some() || !jail::is_jail(&jail) {
+            return None;
+        }
+        let line = jail::read(&peer.command)?;
+        if line.inside.is_empty() {
+            return None;
+        }
+        let sent = || peer.sends.iter().filter(|sent| sent.id == *id);
+        let hosts = if sent().any(|sent| sent.leaks) {
+            Vec::new()
+        } else {
+            sent().flat_map(|sent| sent.hosts.clone()).collect()
+        };
+        Some(Self {
+            runs: line.inside.join(" "),
+            jail,
+            hosts,
+            options: line
+                .options
+                .iter()
+                .map(|option| peer.command[option.words.clone()].join(" "))
+                .collect(),
+        })
+    }
+
+    pub fn about(&self) -> String {
+        if self.hosts.is_empty() {
+            return format!("In the jail {}", self.jail);
+        }
+        format!(
+            "In the jail {}, which keeps the value and sends it to {}",
+            self.jail,
+            self.hosts.join(", ")
+        )
+    }
+
+    /// How many options there are.
+    pub fn count(&self) -> String {
+        match self.options.len() {
+            1 => "1 option of the jail".to_owned(),
+            count => format!("{count} options of the jail"),
         }
     }
 }

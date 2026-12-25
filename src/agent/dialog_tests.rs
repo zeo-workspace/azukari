@@ -15,6 +15,7 @@ fn item() -> Item {
         place: "site".into(),
         shared: false,
         command: "/usr/bin/npx figma\n[azukari:zzzzzzzz]".into(),
+        jailed: None,
         policy: Policy::Each,
         warnings: ["first", "second"]
             .map(|package| {
@@ -72,6 +73,27 @@ fn a_row_says_what_the_command_line_does_not() {
     );
 }
 
+#[test]
+fn a_jails_row_says_first_what_runs_inside() {
+    let row = |item: &Item| super::row(item);
+    assert_eq!(row(&item())["options"], "");
+    let mut jailed = item();
+    jailed.jailed = Some(Jailed {
+        runs: "/usr/bin/agent --x\u{202e}".into(),
+        jail: "/usr/bin/kekkai".into(),
+        hosts: vec!["api.cloudflare.com".into()],
+        options: vec!["--exec".into(), "--map /a\nb".into()],
+    });
+    let row = row(&jailed);
+    assert_eq!(row["command"], "/usr/bin/agent --x\\u{202e}");
+    assert_eq!(
+        row["jail"],
+        "In the jail /usr/bin/kekkai, which keeps the value and sends it to api.cloudflare.com"
+    );
+    assert_eq!(row["count"], "2 options of the jail");
+    assert_eq!(row["options"].as_str().unwrap().lines().count(), 2);
+}
+
 /// The windows' texts and this file must agree on the names they exchange.
 #[test]
 fn the_windows_read_and_write_the_fields_used_here() {
@@ -87,6 +109,9 @@ fn the_windows_read_and_write_the_fields_used_here() {
         "modelData.name",
         "modelData.about",
         "modelData.command",
+        "modelData.jail",
+        "modelData.count",
+        "modelData.options",
         "modelData.note",
         "modelData.warning",
     ];
@@ -111,6 +136,9 @@ fn the_windows_read_and_write_the_fields_used_here() {
         "item.name",
         "item.about",
         "item.command",
+        "item.jail",
+        "item.count",
+        "item.options",
         "item.note",
         "item.warning",
     ];
