@@ -156,6 +156,8 @@ pub enum PasswordFor {
         names: Vec<String>,
         /// The projects that get a safe of their own.
         new_projects: Vec<PathBuf>,
+        /// The application that the password also lets show its own questions, as `Attach`.
+        attaches: Option<String>,
     },
     /// Again, although the safe is open: `release X`.
     Confirm {
@@ -167,6 +169,7 @@ pub enum PasswordFor {
     /// To let this program answer, from then on, what its own commands ask for.
     Attach {
         program: String,
+        wrong: Option<u8>,
     },
 }
 
@@ -181,4 +184,14 @@ pub trait Prompter: Send + Sync {
     ) -> Result<Option<Zeroizing<String>>, String>;
     fn approve(&self, question: &Question) -> Result<Option<Decision>, String>;
     fn confirm(&self, change: &Change) -> Result<bool, String>;
+
+    /// The application that waits to show the questions of this session, until the password
+    /// lets it. `None`: nobody waits, or somebody shows them already.
+    fn waiting(&self, _: Process) -> Option<String> {
+        None
+    }
+    /// The operator gave the password for that.
+    fn admit(&self, _: Process) {}
+    /// The operator did not.
+    fn dismiss(&self, _: Process) {}
 }

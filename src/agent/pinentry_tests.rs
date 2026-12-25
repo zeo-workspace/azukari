@@ -37,6 +37,7 @@ fn the_password_window_says_what_it_is_for() {
         folder: Some("/work/site".into()),
         names: vec!["Cloudflare DNS".into(), "Figma\u{1b}[0m".into()],
         new_projects: Vec::new(),
+        attaches: None,
     });
     assert_eq!(
         text,
@@ -47,8 +48,23 @@ fn the_password_window_says_what_it_is_for() {
         folder: None,
         names: Vec::new(),
         new_projects: Vec::new(),
+        attaches: None,
     });
     assert_eq!(text, "Wrong password. Tries left: 2.");
+    let (_, attach, ..) = words(&PasswordFor::Attach {
+        program: "zeo\u{202e}".into(),
+        wrong: Some(1),
+    });
+    assert!(attach.starts_with("Wrong password. Tries left: 1.\n"));
+    let (_, open, ..) = words(&PasswordFor::Open {
+        wrong: Some(1),
+        folder: None,
+        names: Vec::new(),
+        new_projects: Vec::new(),
+        attaches: Some("zeo\u{202e}".into()),
+    });
+    assert_eq!(attach, open, "one says what it allows as the other does");
+    assert!(attach.contains("zeo\\u{202e} itself asks"), "{attach}");
 }
 
 /// The security review of 0.3: any process could read a password through `/proc/<pid>/fd`.

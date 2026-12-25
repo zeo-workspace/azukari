@@ -103,6 +103,7 @@ impl<P: Prompter> Broker<P> {
         if lines.is_empty() && !edit.new_value {
             return Ok(true);
         }
+        self.introduce(peer.session)?;
         // Typing the new value is an answer in itself; the other changes still need one.
         if !lines.is_empty()
             && !self.prompter.confirm(&Change {
@@ -153,6 +154,7 @@ impl<P: Prompter> Broker<P> {
         if !details.about().is_empty() {
             lines.insert(0, details.about());
         }
+        self.introduce(peer.session)?;
         let yes = self.prompter.confirm(&Change {
             session: peer.session,
             program: peer.session_name.clone(),

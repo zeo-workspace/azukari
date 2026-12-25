@@ -8,7 +8,8 @@
 //!   sends its own calls (list, add…) over the connection: it holds what is typed, so it
 //!   cannot become readable again to introduce itself for each.
 //! - `azukari attach` speaks for the application that started it, which gets the questions of
-//!   its own session and never a password (`Broker::attach`).
+//!   its own session and never a password. It waits, unheard, until there is one: the
+//!   password, in a window, lets it (`Broker::introduce`).
 
 use super::peer::{Peer, Process, SeatKind};
 use super::window::{Change, Decision, PasswordFor, Prompter, Question, Scope};
@@ -33,6 +34,9 @@ pub enum ToSeat {
     },
     /// Nobody waits for that answer any more.
     Over { n: u64 },
+    /// The last thing an application hears when the operator did not let it ask. Without
+    /// it the end means only that the agent ended, and another may be tried.
+    Dismissed(bool),
     /// To a `Call` of the seat's own.
     Reply { n: u64, reply: Reply },
 }
@@ -95,6 +99,8 @@ enum Hears {
 pub struct Seat {
     process: Process,
     session: Process,
+    /// Its name, for the operator.
+    program: String,
     kind: SeatKind,
     hears: Mutex<Hears>,
     stream: Mutex<UnixStream>,
@@ -158,11 +164,9 @@ impl<P> Seats<P> {
         let seat = Arc::new(Seat {
             process: peer.process,
             session: peer.session,
+            program: peer.session_name.clone(),
             kind,
-            hears: Mutex::new(match kind {
-                SeatKind::Interface => Hears::Nobody,
-                SeatKind::Application => Hears::Own,
-            }),
+            hears: Mutex::new(Hears::Nobody),
             stream: Mutex::new(stream.try_clone()?),
             answers: Mutex::new(receive),
         });
@@ -221,7 +225,14 @@ impl<P> Seats<P> {
 }
 
 impl Seat {
-    /// The operator typed the password into it.
+    /// An application the password was not given for yet.
+    fn waits_for(&self, session: Process) -> bool {
+        self.kind == SeatKind::Application
+            && self.session == session
+            && *hold(&self.hears) == Hears::Nobody
+    }
+
+    /// The operator typed the password into it, or for it.
     pub fn proved(&self, all: bool) {
         *hold(&self.hears) = if all { Hears::All } else { Hears::Own };
     }
@@ -320,6 +331,34 @@ impl<P: Prompter> Prompter for Seats<P> {
             Some(Err(_)) => Ok(false),
             Some(Ok(_)) => Err(OTHER.to_owned()),
         }
+    }
+
+    fn waiting(&self, session: Process) -> Option<String> {
+        if self.seat_for(session, false).is_some() {
+            return None;
+        }
+        let taken = hold(&self.taken);
+        let seat = taken.iter().rev().find(|seat| seat.waits_for(session))?;
+        Some(seat.program.clone())
+    }
+
+    fn admit(&self, session: Process) {
+        let taken = hold(&self.taken);
+        if let Some(seat) = taken.iter().rev().find(|seat| seat.waits_for(session)) {
+            seat.proved(false);
+        }
+    }
+
+    fn dismiss(&self, session: Process) {
+        hold(&self.taken).retain(|seat| {
+            let waits = seat.waits_for(session);
+            if waits {
+                let _ = seat.tell(&ToSeat::Dismissed(true));
+                // Its own thread ends with the connection.
+                let _ = hold(&seat.stream).shutdown(std::net::Shutdown::Both);
+            }
+            !waits
+        });
     }
 }
 

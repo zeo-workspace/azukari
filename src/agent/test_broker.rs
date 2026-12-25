@@ -42,6 +42,10 @@ pub struct ScriptedPrompter {
     questions: Mutex<Vec<Question>>,
     asked_passwords: Mutex<Vec<PasswordFor>>,
     changes: Mutex<Vec<Change>>,
+    /// The application that waits to show the questions.
+    waiting: Mutex<Option<&'static str>>,
+    /// Whether each one that waited was let.
+    admitted: Mutex<Vec<bool>>,
 }
 
 impl Prompter for ScriptedPrompter {
@@ -69,6 +73,20 @@ impl Prompter for ScriptedPrompter {
         hold(&self.confirmations)
             .pop_front()
             .ok_or_else(|| "no confirmation expected".to_owned())
+    }
+
+    fn waiting(&self, _: Process) -> Option<String> {
+        hold(&self.waiting).map(str::to_owned)
+    }
+
+    fn admit(&self, _: Process) {
+        *hold(&self.waiting) = None;
+        hold(&self.admitted).push(true);
+    }
+
+    fn dismiss(&self, _: Process) {
+        *hold(&self.waiting) = None;
+        hold(&self.admitted).push(false);
     }
 }
 
@@ -132,6 +150,15 @@ impl Scene {
     pub fn confirmations(&self, answers: &[bool]) -> &Self {
         hold(&self.broker.prompter.confirmations).extend(answers);
         self
+    }
+
+    pub fn application_waits(&self) -> &Self {
+        *hold(&self.broker.prompter.waiting) = Some("zeo");
+        self
+    }
+
+    pub fn admitted(&self) -> Vec<bool> {
+        hold(&self.broker.prompter.admitted).clone()
     }
 
     pub fn questions(&self) -> Vec<Question> {

@@ -3,6 +3,7 @@
 // ask.qml is: one line on stderr, the request's own word and then the answer. Closed, killed
 // or not answered in time, it releases and changes nothing.
 
+import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
@@ -11,6 +12,11 @@ const request = null // AZUKARI-REQUEST
 ;
 
 Gtk.init();
+// GTK's own theme does not colour a label's warning; libadwaita's does.
+const colours = new Gtk.CssProvider();
+colours.load_from_string('label.warning { color: @warning_color; font-weight: bold; }');
+Gtk.StyleContext.add_provider_for_display(
+    Gdk.Display.get_default(), colours, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 
 const loop = new GLib.MainLoop(null, false);
 let answered = false;
@@ -101,7 +107,11 @@ function refresh() {
 }
 
 for (const item of request.items ?? []) {
-    const texts = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2 });
+    const texts = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 2,
+        margin_start: 6,
+    });
     texts.append(label(item.name, ['heading']));
     if (item.about !== '')
         texts.append(label(item.about, ['dim-label']));

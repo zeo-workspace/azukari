@@ -1,9 +1,9 @@
 //! What each call asks for, turned into the broker's words and back.
 
-use super::broker::Request;
+use super::broker::{Broker, Request};
 use super::manage::{Edit, New};
 use super::peer::{Peer, SeatKind};
-use super::seat::Seat;
+use super::seat::{Seat, Seats};
 use super::server::{Agent, Waiting};
 use super::window::Prompter;
 use super::wire::{Call, Reply, WireAnswer, WireApproval, WireOpen, WireStatus};
@@ -101,7 +101,7 @@ impl<P: Prompter> Agent<P> {
             Call::Attach => match peer.seat {
                 // It proves itself with its first call.
                 Some(SeatKind::Interface) => Reply::Done(true),
-                Some(SeatKind::Application) => done(self.broker.attach(peer)),
+                Some(SeatKind::Application) => done(Broker::<Seats<P>>::attach(peer)),
                 None => not_understood(),
             },
             Call::Prove { .. } => not_understood(),

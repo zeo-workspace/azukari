@@ -41,26 +41,48 @@ impl<P: Prompter> Broker<P> {
         self.with_password(peer.session, &around(peer))
     }
 
-    /// Whether the application that started `peer` may show, from now on, the questions of
-    /// its own session. `Ok(false)`: the operator said no.
-    ///
-    /// An application cannot be trusted with the password, so a window asks for it; and it
-    /// must have started azukari itself, or a program it runs could ask in its name.
-    pub fn attach(&self, peer: &Peer) -> Result<bool, String> {
+    /// Whether the application that started `peer` may wait to show the questions of its own
+    /// session. It must have started azukari itself, or a program it runs could ask in its
+    /// name. The first question asks the operator for the password that lets it.
+    pub fn attach(peer: &Peer) -> Result<bool, String> {
         if !is_started_by_its_session(peer) {
             return Err(format!(
                 "only the application itself can attach, and {} did not start this",
                 peer.session_name
             ));
         }
-        let _asking = self.ask_alone();
-        let what = PasswordFor::Attach {
-            program: peer.session_name.clone(),
+        Ok(true)
+    }
+
+    /// Before a question of `session`: if an application waits to show it, the password
+    /// lets it, and without the password a window asks. An application cannot be trusted
+    /// with the password, so a window always asks for that.
+    pub(super) fn introduce(&self, session: Process) -> Result<(), String> {
+        let Some(program) = self.prompter.waiting(session) else {
+            return Ok(());
         };
-        match self.prompter.password(peer.session, &what)? {
-            Some(password) => self.prove(peer, &password),
-            None => Ok(false),
+        let mut wrong = None;
+        for tried in 1..=PASSWORD_TRIES {
+            let what = PasswordFor::Attach {
+                program: program.clone(),
+                wrong,
+            };
+            let Some(password) = self.prompter.password(session, &what)? else {
+                break;
+            };
+            if self
+                .state()
+                .vault
+                .accepts(&password)
+                .map_err(|e| said(&e))?
+            {
+                self.prompter.admit(session);
+                return Ok(());
+            }
+            wrong = Some(PASSWORD_TRIES - tried);
         }
+        self.prompter.dismiss(session);
+        Ok(())
     }
 
     /// Whether this is the password. If so, it also opens what `open` does.
@@ -102,6 +124,8 @@ impl<P: Prompter> Broker<P> {
             names.dedup();
             (names, state.vault.new_projects(wanted))
         };
+        // One password for both: the first question comes right after it.
+        let attaches = self.prompter.waiting(session);
         let mut wrong = None;
         for tried in 1..=PASSWORD_TRIES {
             let what = PasswordFor::Open {
@@ -109,13 +133,19 @@ impl<P: Prompter> Broker<P> {
                 folder: wanted.folder.clone(),
                 names: names.clone(),
                 new_projects: new_projects.clone(),
+                attaches: attaches.clone(),
             };
             let Some(password) = self.prompter.password(session, &what)? else {
                 return Ok(false);
             };
             let now = (self.now)();
             match self.state().vault.unlock(&password, wanted, now) {
-                Ok(()) => return Ok(true),
+                Ok(()) => {
+                    if attaches.is_some() {
+                        self.prompter.admit(session);
+                    }
+                    return Ok(true);
+                }
                 Err(SafeError::WrongPassword) => wrong = Some(PASSWORD_TRIES - tried),
                 Err(error) => return Err(said(&error)),
             }

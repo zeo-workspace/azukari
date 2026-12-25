@@ -33,7 +33,8 @@ project.
   it may be sent to (`--hosts`). A key past its day is not released.
 - **`azukari list`, `edit` and `rm`.** A change is shown before it is made.
 - **`azukari attach`**: an application can show the questions of the commands it starts in its own
-  interface. The operator allows it with the password, which the application never sees.
+  interface. The operator allows it with the password, which the application never sees and which
+  is asked for with the first question, not before.
 - **GTK 4 windows** on GNOME, beside the Kirigami ones on Plasma.
 - azukari understands kekkai's `--secret VARIABLE=host`: a key that would go to a host that is not
   among its own is asked about every time.

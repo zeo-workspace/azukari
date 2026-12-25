@@ -151,7 +151,7 @@ impl<P: Prompter> Broker<P> {
             (a.item.title.to_lowercase(), &a.id).cmp(&(b.item.title.to_lowercase(), &b.id))
         });
         if !asked.is_empty() {
-            let outcome = self.ask(&asked);
+            let outcome = self.introduce(session).and_then(|()| self.ask(&asked));
             self.settle(&asked, &outcome, closings, &mut answers);
         }
         answers

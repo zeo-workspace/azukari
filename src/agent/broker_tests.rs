@@ -174,6 +174,7 @@ fn three_wrong_passwords_or_a_cancel_release_nothing() {
         folder: Some("/work".into()),
         names: Vec::new(),
         new_projects: Vec::new(),
+        attaches: None,
     };
     assert_eq!(
         scene.asked_passwords(),
@@ -290,6 +291,7 @@ fn another_project_needs_the_password_again() {
             folder: Some("/other".into()),
             names: vec!["KEY".into()],
             new_projects: Vec::new(),
+            attaches: None,
         }
     );
 }

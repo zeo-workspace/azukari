@@ -24,8 +24,8 @@ impl Prompter for Windows {
     }
 }
 
-/// Runs `test` with the other end of a seat. An interface has given the password already,
-/// and answers for all sessions if `all`.
+/// Runs `test` with the other end of a seat. The password was given already: an interface
+/// answers for all sessions if `all`, and an application for its own.
 fn seated(kind: SeatKind, all: bool, test: impl FnOnce(&Seats<Windows>, &mut Client)) {
     let seats = Seats::new(Windows, PATIENCE);
     let (agent, stream) = UnixStream::pair().unwrap();
@@ -66,6 +66,13 @@ fn seated(kind: SeatKind, all: bool, test: impl FnOnce(&Seats<Windows>, &mut Cli
             while hold(&seats.taken).is_empty() {
                 std::thread::yield_now();
             }
+            assert_eq!(seats.confirm(&change(own())), Err(WINDOW.to_owned()));
+            assert_eq!(seats.waiting(another()), None);
+            assert_eq!(seats.waiting(own()), Some(here("x").session_name));
+            seats.admit(another());
+            assert!(seats.waiting(own()).is_some(), "not by another session");
+            seats.admit(own());
+            assert_eq!(seats.waiting(own()), None);
         }
         test(seats, &mut client);
         let _ = client.0.stream.shutdown(std::net::Shutdown::Both);
@@ -193,6 +200,30 @@ fn an_application_never_gets_the_password() {
             client.answer(SeatAnswer::Change(true));
             assert_eq!(asking.join().unwrap(), Ok(true));
         });
+    });
+}
+
+#[test]
+fn an_application_said_no_to_is_told_by_the_end() {
+    let seats = Seats::new(Windows, PATIENCE);
+    let (agent, stream) = UnixStream::pair().unwrap();
+    std::thread::scope(|scope| {
+        let seats = &seats;
+        let kind = SeatKind::Application;
+        let peer = here("azukari attach");
+        let ended = scope
+            .spawn(move || seats.sit(Lines::new(&agent), &peer, kind, |_, _| Reply::Done(false)));
+        while seats.waiting(own()).is_none() {
+            std::thread::yield_now();
+        }
+        seats.dismiss(another());
+        assert!(seats.waiting(own()).is_some());
+        seats.dismiss(own());
+        assert_eq!(seats.waiting(own()), None);
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut &stream, &mut rest).unwrap();
+        assert_eq!(rest, b"{\"dismissed\":true}\n");
+        assert!(ended.join().unwrap().is_ok());
     });
 }
 

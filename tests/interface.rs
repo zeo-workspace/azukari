@@ -213,7 +213,10 @@ json.dump(said, open(result, "w"))
 
 #[test]
 fn an_application_answers_for_what_it_starts() {
-    let home = TestHome::with_key("attach", &[TYPED]);
+    let home = TestHome::with_key("attach", &[]);
+    // A closed safe, as at the start of the day.
+    assert!(home.run(&["lock"]).status.success());
+    home.script(&[TYPED]);
     let result = home.dir.join("result");
     let out = python(&home, APPLICATION).arg(&result).output().unwrap();
     assert!(out.status.success(), "{}{}", said(&out), complained(&out));
@@ -234,5 +237,14 @@ fn an_application_answers_for_what_it_starts() {
     // What the application heard never held a value or the password.
     assert!(!words("ask").contains(VALUE) && !text.contains(PASSWORD));
     assert_eq!(home.windows(), 0);
-    assert_eq!(home.asked_for("Attach"), 1, "{}", home.asked());
+    // One password for the safe and for the application, and only with the first question.
+    assert_eq!(home.asked_for("Attach"), 0, "{}", home.asked());
+    let asked = home.asked();
+    let last = asked.lines().last().unwrap();
+    assert!(last.contains("attaches: Some"), "{asked}");
+    assert_eq!(
+        home.asked_for("Open"),
+        2,
+        "one to add the key, one now: {asked}"
+    );
 }

@@ -70,8 +70,9 @@ Keep secrets:
                   variables instead of the ones that look like a key
 
 For an application that shows azukari's questions itself:
-  azukari attach  after the operator allows it with the password, print each question as a
-                  JSON line and read each answer from stdin; see the README
+  azukari attach  print each question of what the application starts as a JSON line, and
+                  read each answer from stdin; the first one asks the operator for the
+                  password, in a window; see the README
 
 PLACE: --project DIR, or --shared for what every project uses. Without it: the project of
 the current folder, or of FILE.

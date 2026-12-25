@@ -175,20 +175,25 @@ with `secret-tool`, and removes nothing from there.
 ## For applications
 
 An application can show azukari's questions in its own interface. It starts `azukari attach`
-itself, as a direct child, and keeps it running. azukari asks the operator, in a window of its
-own, for the safe's password; from then on it is JSON lines:
+itself, as a direct child, before it starts anything that needs a secret, and keeps it running.
+When there is a first question, azukari asks the operator, in a window of its own, for the safe's
+password, and says what it allows; without it, the questions stay in azukari's windows and
+`attach` ends. What is said, in JSON lines:
 
 ```text
 stdout  {"attached":true}
 stdout  {"ask":{"n":1,"seconds":120,"question":{"release":{"program":"zeo","folder":"/work","items":[…]}}}}
 stdin   {"answer":{"n":1,"answer":{"release":{"items":[0],"lasts":"session"}}}}
 stdout  {"over":{"n":2}}
+stdout  {"dismissed":true}
 ```
 
 - `items` in the answer are positions; none of them is a no. `lasts` is `once`, `session` or `hour`.
 - A question may also be `{"change":{"title":…,"lines":[…],"action":…}}`, answered with
   `{"change":true}`.
-- `over` means that nobody waits for that answer any more.
+- `over` means that nobody waits for that answer any more, and `dismissed` that the operator did
+  not give the password: do not attach again by yourself. Any other end is the agent's own
+  (`azukari lock`, an upgrade).
 - The application gets the questions of **its own session** only, and never the password: that is
   always asked in azukari's window. When it closes, windows are used again.
 

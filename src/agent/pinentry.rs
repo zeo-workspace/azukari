@@ -24,11 +24,9 @@ pub fn words(what: &PasswordFor) -> (&'static str, String, &'static str, bool) {
             folder,
             names,
             new_projects,
+            attaches,
         } => {
-            let mut lines = vec![match wrong {
-                None => "Password of azukari's safe.".to_owned(),
-                Some(left) => format!("Wrong password. Tries left: {left}."),
-            }];
+            let mut lines = vec![first_line(*wrong)];
             if !names.is_empty() {
                 lines.push(format!("For: {}", visible(&names.join(", "))));
             }
@@ -39,6 +37,9 @@ pub fn words(what: &PasswordFor) -> (&'static str, String, &'static str, bool) {
             if let Some(folder) = folder.as_ref().filter(|_| new_projects.is_empty()) {
                 lines.push(format!("In: {}", visible(&folder.display().to_string())));
             }
+            if let Some(program) = attaches {
+                lines.push(attached(program));
+            }
             ("Open the safe", lines.join("\n"), "Password:", false)
         }
         PasswordFor::Confirm { what } => (
@@ -47,13 +48,9 @@ pub fn words(what: &PasswordFor) -> (&'static str, String, &'static str, bool) {
             "Password:",
             false,
         ),
-        PasswordFor::Attach { program } => (
+        PasswordFor::Attach { program, wrong } => (
             "Let an application ask",
-            format!(
-                "The safe's password, to let {0} show azukari's questions about the commands \
-                 {0} itself starts. Until {0} is closed.",
-                visible(program)
-            ),
+            format!("{}\n{}", first_line(*wrong), attached(program)),
             "Password:",
             false,
         ),
@@ -64,6 +61,22 @@ pub fn words(what: &PasswordFor) -> (&'static str, String, &'static str, bool) {
             false,
         ),
     }
+}
+
+fn first_line(wrong: Option<u8>) -> String {
+    match wrong {
+        None => "Password of azukari's safe.".to_owned(),
+        Some(left) => format!("Wrong password. Tries left: {left}."),
+    }
+}
+
+/// What the password lets an application do.
+fn attached(program: &str) -> String {
+    format!(
+        "From now on {0} itself asks you before a command it starts gets a secret, and passes \
+         on your answer. Until {0} is closed.",
+        visible(program)
+    )
 }
 
 #[expect(

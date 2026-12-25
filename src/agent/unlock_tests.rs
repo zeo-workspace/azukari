@@ -20,31 +20,95 @@ fn proving_the_password_opens_what_is_around() {
 
 #[test]
 #[expect(clippy::disallowed_methods, reason = "a child to look at")]
-fn an_application_attaches_with_the_password_and_only_by_itself() {
-    let scene = scene("unlock-attach", &[]);
+fn only_the_application_itself_can_attach() {
     // As a program it runs would be: not started by the session's own process.
-    let me = here("azukari attach");
-    let refused = scene.broker.attach(&me).unwrap_err();
+    let mut peer = here("azukari attach");
+    let attach = Broker::<ScriptedPrompter>::attach;
+    let refused = attach(&peer).unwrap_err();
     assert!(refused.contains("only the application itself"), "{refused}");
-    assert_eq!(scene.asked_passwords(), []);
 
     let mut child = std::process::Command::new("sleep")
         .arg("30")
         .spawn()
         .unwrap();
     let pid = i32::try_from(child.id()).unwrap();
-    let mut attached = me;
-    attached.process = Process {
+    peer.process = Process {
         pid,
         started: started_for_tests(pid),
     };
-    scene.passwords(&[None, Some("wrong"), Some(PASSWORD)]);
-    let answers = [(); 3].map(|()| scene.broker.attach(&attached));
+    let answer = attach(&peer);
     child.kill().unwrap();
     child.wait().unwrap();
-    assert_eq!(answers, [Ok(false), Ok(false), Ok(true)]);
-    let program = "zeo-fixture".to_owned();
-    assert_eq!(scene.asked_passwords()[0], PasswordFor::Attach { program });
+    assert_eq!(answer, Ok(true));
+}
+
+fn attach(wrong: Option<u8>) -> PasswordFor {
+    PasswordFor::Attach {
+        program: "zeo".to_owned(),
+        wrong,
+    }
+}
+
+#[test]
+fn the_password_that_opens_the_safe_lets_the_application_ask_too() {
+    let scene = scene("unlock-one-password", &[("A", Policy::Session)]);
+    scene.application_waits();
+    scene.passwords(&[Some("wrong"), Some(PASSWORD)]);
+    scene.decisions(vec![yes(&[0], Scope::Session)]);
+    assert_eq!(scene.decide(&scene.asks("server", &[0])), ["value of A"]);
+    let asked = scene.asked_passwords();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for one in asked {
+        let PasswordFor::Open { attaches, .. } = one else {
+            panic!("{one:?}");
+        };
+        assert_eq!(attaches.as_deref(), Some("zeo"), "it says so");
+    }
+    assert_eq!(scene.admitted(), [true]);
+}
+
+#[test]
+fn the_first_question_asks_for_the_password_that_lets_the_application_ask() {
+    let scene = scene(
+        "unlock-first",
+        &[("A", Policy::Session), ("B", Policy::Session)],
+    );
+    scene.broker.prove(&here("azukari tui"), PASSWORD).unwrap();
+    scene.decisions(vec![yes(&[0], Scope::Session), yes(&[0], Scope::Session)]);
+    assert_eq!(scene.decide(&scene.asks("server", &[0])), ["value of A"]);
+
+    // What is answered already asks nothing, so it needs no password either.
+    scene.application_waits();
+    assert_eq!(scene.decide(&scene.asks("server", &[0])), ["value of A"]);
+    assert_eq!(scene.asked_passwords(), []);
+
+    scene.passwords(&[Some("wrong"), Some(PASSWORD)]);
+    assert_eq!(scene.decide(&scene.asks("server", &[1])), ["value of B"]);
+    assert_eq!(scene.asked_passwords(), [attach(None), attach(Some(2))]);
+    assert_eq!(scene.admitted(), [true]);
+}
+
+#[test]
+fn without_the_password_a_window_asks_and_the_application_is_done() {
+    let scene = scene("unlock-dismiss", &[("A", Policy::Each)]);
+    scene.broker.prove(&here("azukari tui"), PASSWORD).unwrap();
+    scene.application_waits();
+    scene.passwords(&[None]);
+    scene.decisions(vec![yes(&[0], Scope::Once), yes(&[0], Scope::Once)]);
+    for _ in 0..2 {
+        assert_eq!(scene.decide(&scene.asks("server", &[0])), ["value of A"]);
+    }
+    assert_eq!(scene.asked_passwords(), [attach(None)], "asked once");
+    assert_eq!(scene.admitted(), [false]);
+
+    // Somebody who does not know the password lets nobody in.
+    scene.application_waits();
+    scene.passwords(&[Some("a"), Some("b"), Some("c")]);
+    scene.confirmations(&[false]);
+    let me = here("azukari rm");
+    assert_eq!(scene.broker.remove(&me, &scene.ids[0]), Ok(false));
+    assert_eq!(scene.admitted(), [false, false]);
+    assert_eq!(scene.changes().len(), 1, "the change is still asked about");
 }
 
 #[test]

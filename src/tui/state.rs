@@ -344,7 +344,8 @@ impl App {
                 }
             }
             // The main loop knows what each was for (`on_reply`).
-            ToSeat::Reply { .. } => {}
+            // The second is for applications.
+            ToSeat::Reply { .. } | ToSeat::Dismissed(_) => {}
         }
     }
 
