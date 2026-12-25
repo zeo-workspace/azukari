@@ -141,8 +141,8 @@ azukari attach
 - **`check`** never opens the safe and never asks. While it is closed, the answer is `safe_closed`.
 - **`edit`, `rm`** show what will change and wait for a yes.
 - **Fields** help you recognise a key later (`--name`, `--service`, `--site`, `--note`) or limit it:
-  `--expires 2027-01-31` stops azukari from releasing it after that day, `--hosts A,B` says where it
-  may be sent.
+  `--expires 2027-01-31` stops azukari from releasing it once that day is over, in UTC, and the list
+  says so; `--hosts A,B` says where it may be sent.
 - In a shell, YAML and TOML, a reference needs quotes: brackets mean something there.
 - A program named like one of azukari's words runs as `azukari -- open`.
 

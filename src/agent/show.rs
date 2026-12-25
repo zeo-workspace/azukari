@@ -152,7 +152,8 @@ fn row(secret: &WireSecret) -> String {
             .map(|a| escape(a)),
     );
     if let Some(day) = details.expires {
-        about.push(format!("expires {day}"));
+        let word = if secret.expired { "expired" } else { "expires" };
+        about.push(format!("{word} {day}"));
     }
     if details.policy != Policy::default() {
         about.push(format!("asked: {}", details.policy.word()));

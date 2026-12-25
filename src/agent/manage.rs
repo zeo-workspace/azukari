@@ -14,6 +14,7 @@ use super::wire::{WirePlace, WireSecret};
 use crate::reference::Id;
 use crate::safe::ring::Place;
 use crate::secret::{Changes, Details, Home, differences};
+use keepass::db::Times;
 use zeroize::Zeroizing;
 
 /// A secret to store. `value: None` asks the operator for it.
@@ -191,6 +192,7 @@ impl<P: Prompter> Broker<P> {
         let here = index
             .project_of(&peer.purpose.folder)
             .map(|place| place.id.clone());
+        let now = Times::now();
         let is_open = |id: &Id| state.vault.open_places().any(|(place, _)| place.id == *id);
         Ok(Some(Listing {
             places: index
@@ -209,6 +211,7 @@ impl<P: Prompter> Broker<P> {
                     id: listed.id.clone(),
                     place: listed.place.clone(),
                     details: listed.details.clone(),
+                    expired: listed.details.has_expired(now),
                 })
                 .collect(),
         }))

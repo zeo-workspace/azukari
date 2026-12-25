@@ -88,6 +88,7 @@ fn listing() -> (Vec<WirePlace>, Vec<WireSecret>) {
         id: id(code),
         place: id(place),
         details,
+        expired: false,
     };
     let dns = Details {
         name: "DNS of example.com".into(),
@@ -111,7 +112,7 @@ fn listing() -> (Vec<WirePlace>, Vec<WireSecret>) {
 
 #[test]
 fn the_list_shows_this_project_and_the_shared_keys() {
-    let (places, secrets) = listing();
+    let (places, mut secrets) = listing();
     assert_eq!(
         list(&places, &secrets, false, false),
         "shared\n  nothing yet\n\nsite  /w/site\n  [azukari:CF_TOKEN:k7m2q9x4]\n    DNS of \
@@ -123,5 +124,9 @@ fn the_list_shows_this_project_and_the_shared_keys() {
     let json: Value = serde_json::from_str(&list(&places, &secrets, true, false)).unwrap();
     assert_eq!(json["secrets"].as_array().unwrap().len(), 1);
     assert_eq!(json["secrets"][0]["code"], "[azukari:k7m2q9x4]");
+    assert_eq!(json["secrets"][0]["expired"], false);
     assert_eq!(json["places"][1]["here"], true);
+    secrets[0].expired = true;
+    let text = list(&places, &secrets, false, false);
+    assert!(text.contains("· expired 2027-01-31 ·"), "{text}");
 }

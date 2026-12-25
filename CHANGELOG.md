@@ -30,7 +30,8 @@ project.
 - **A safe for each project, and one shared.** The password opens only the ones in use, not
   everything. KeePassXC opens `agents.kdbx` and with it all the others.
 - **What a key is for**: name, service, site, note, the last day it works (`--expires`) and the hosts
-  it may be sent to (`--hosts`). A key past its day is not released.
+  it may be sent to (`--hosts`). A key past its day is not released, and the list says
+  so.
 - **`azukari list`, `edit` and `rm`.** A change is shown before it is made.
 - **`azukari attach`**: an application can show the questions of the commands it starts in its own
   interface. The operator allows it with the password, which the application never sees and which

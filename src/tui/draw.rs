@@ -230,7 +230,8 @@ fn row(secret: &WireSecret, chosen: bool, columns: usize) -> Line {
     let style = if chosen { Style::Chosen } else { Style::Plain };
     let mut notes = Vec::new();
     if let Some(day) = details.expires {
-        notes.push(format!("until {day}"));
+        let word = if secret.expired { "expired" } else { "until" };
+        notes.push(format!("{word} {day}"));
     }
     if details.policy != Policy::default() {
         notes.push(details.policy.word().to_owned());
@@ -262,7 +263,11 @@ fn details(secret: &WireSecret, columns: usize) -> Vec<(String, Style)> {
         about.push(format!("sent only to {}", details.hosts.join(", ")));
     }
     if let Some(day) = details.expires {
-        about.push(format!("works until {day}"));
+        about.push(if secret.expired {
+            format!("expired on {day}")
+        } else {
+            format!("works until {day}")
+        });
     }
     add(about.join(" · "));
     if !details.note.is_empty() {

@@ -195,6 +195,8 @@ pub struct WireSecret {
     pub place: Id,
     #[serde(flatten)]
     pub details: Details,
+    /// Its last day is over, by the clock that decides whether it is given out.
+    pub expired: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

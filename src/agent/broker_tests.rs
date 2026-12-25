@@ -427,5 +427,7 @@ fn an_expired_secret_is_not_released() {
         panic!("{answers:?}");
     };
     assert!(why.contains("expired on 2020-01-31"), "{why}");
+    let listing = scene.broker.list(&here("azukari")).unwrap().unwrap();
+    assert!(listing.secrets[0].expired, "the list says the same");
     assert_eq!(scene.questions(), []);
 }

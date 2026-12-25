@@ -33,6 +33,7 @@ fn app(count: usize) -> App {
                 note: "for the site".to_owned(),
                 ..Details::for_variable(&format!("KEY_{at:03}"))
             },
+            expired: at == 3,
         })
         .collect();
     let place = Place {
@@ -109,6 +110,18 @@ fn the_list_shows_what_there_is_and_never_a_value() {
     ] {
         assert!(shown.contains(part), "{part}\n{shown}");
     }
+}
+
+#[test]
+fn a_key_past_its_day_says_so() {
+    let mut app = app(4);
+    assert!(!screen(&app, 100, 24).join("\n").contains("expired on"));
+    for _ in 0..3 {
+        app.on_key(&Key::Down, Instant::now());
+    }
+    let shown = screen(&app, 100, 24).join("\n");
+    assert!(shown.contains("expired 2027-01-31"), "{shown}");
+    assert!(shown.contains("expired on 2027-01-31"), "{shown}");
 }
 
 #[test]
