@@ -1,151 +1,174 @@
-//! The `secret://SERVICE/ACCOUNT` grammar.
+//! References: `[azukari:VARIABLE:ID]`, or `[azukari:ID]` to show the code alone.
 //!
-//! Borrowed from vaultexec (E2-secrets-more §"What to borrow"): `[A-Za-z0-9._-]` for the
-//! service, the same plus `@` for the account, and `%XX` escapes for anything else.
-//! vaultexec's `keyring://` alias is not taken (review, 2026-11-22): every scheme we
-//! claim is one more way an unrelated value can look like ours. The two components become the Secret Service attributes
-//! `service` and `account`, exactly what `secret-tool store … service S account A`
-//! writes (R12).
+//! The ID is eight random characters, given when a secret is stored. It is not made from
+//! the value: a hash of a value lets whoever reads the file test guesses against it. The
+//! variable is there for people; only the ID decides which secret is meant, so both forms
+//! of one ID are the same reference, and renaming the variable breaks nothing.
+//!
+//! In YAML and TOML it must be in quotes: brackets are a list there.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-/// Longest reference accepted, in bytes of its text. Real ones are a few dozen bytes;
-/// the cap only bounds what a hostile environment can make the parser chew on.
-pub const MAX_REFERENCE_LEN: usize = 1024;
+const OPEN: &[u8] = b"[azukari:";
+/// How azukari up to 0.3 wrote them. Recognised only to say what to do about it.
+const OLD: &[u8] = b"secret://";
+/// Digits and letters without `i`, `l`, `o` and `u`, which are misread or make words.
+const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+const ID_LEN: usize = 8;
+/// Longer than any variable's name worth writing.
+const MAX_REFERENCE_LEN: usize = 256;
 
-const SCHEMES: [&[u8]; 1] = [b"secret://"];
+/// Which secret. Random, and unique in one person's safes.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Id(String);
 
-/// A parsed reference: the decoded service and account.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct Reference {
-    service: String,
-    account: String,
+impl Id {
+    pub fn parse(text: &str) -> Option<Self> {
+        (text.len() == ID_LEN && text.bytes().all(|b| ALPHABET.contains(&b)))
+            .then(|| Self(text.to_owned()))
+    }
+
+    pub fn random() -> std::io::Result<Self> {
+        let mut bytes = [0u8; ID_LEN];
+        rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())?;
+        // 256 is a multiple of 32: every character is as likely as any other.
+        Ok(Self(
+            bytes
+                .iter()
+                .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
+                .collect(),
+        ))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// Why a text is not a valid reference. Offsets count bytes from the start of the text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for Id {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| D::Error::custom("not an id"))
+    }
+}
+
+/// Why a text is not a usable reference. The offending text is never in the message: a
+/// token pasted in the wrong place would end up in a log.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RefError {
     NotAReference,
-    MissingAccount,
-    EmptyService,
-    EmptyAccount,
-    ExtraSegment,
-    InvalidChar { offset: usize },
-    BadEscape { offset: usize },
-    NotUtf8,
-    ControlChar,
+    /// A `secret://` reference of azukari 0.3 or older.
+    Old,
     TooLong,
+    Unclosed,
+    BadId,
+    BadVariable,
 }
 
 impl RefError {
-    /// A stable identifier for logs and `check` output.
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotAReference => "not_a_reference",
-            Self::MissingAccount => "missing_account",
-            Self::EmptyService => "empty_service",
-            Self::EmptyAccount => "empty_account",
-            Self::ExtraSegment => "extra_segment",
-            Self::InvalidChar { .. } => "invalid_char",
-            Self::BadEscape { .. } => "bad_escape",
-            Self::NotUtf8 => "not_utf8",
-            Self::ControlChar => "control_char",
+            Self::Old => "old_reference",
             Self::TooLong => "too_long",
+            Self::Unclosed => "unclosed",
+            Self::BadId => "bad_id",
+            Self::BadVariable => "bad_variable",
         }
     }
+}
+
+/// What to do about a `secret://` reference, wherever one is met.
+pub const OLD_HINT: &str = "secret:// references ended with azukari 0.4; azukari import FILE \
+     rewrites the ones in a file";
+
+/// Equal when the ID is: the variable is a label.
+#[derive(Clone, Debug)]
+pub struct Reference {
+    variable: Option<String>,
+    id: Id,
 }
 
 impl Reference {
-    /// Builds a reference from already-decoded components.
-    pub fn new(service: &str, account: &str) -> Result<Self, RefError> {
-        if service.is_empty() {
-            return Err(RefError::EmptyService);
+    /// `None` for the variable gives the form that shows only the code.
+    pub fn new(id: Id, variable: Option<&str>) -> Self {
+        Self {
+            variable: variable.filter(|name| is_variable(name)).map(str::to_owned),
+            id,
         }
-        if account.is_empty() {
-            return Err(RefError::EmptyAccount);
-        }
-        // D-Bus strings cannot hold NUL, and a control character in an attribute is
-        // a pasting accident, never a name somebody meant.
-        if service.chars().chain(account.chars()).any(char::is_control) {
-            return Err(RefError::ControlChar);
-        }
-        Ok(Self {
-            service: service.to_owned(),
-            account: account.to_owned(),
-        })
     }
 
-    pub fn service(&self) -> &str {
-        &self.service
+    pub fn id(&self) -> &Id {
+        &self.id
     }
 
-    pub fn account(&self) -> &str {
-        &self.account
+    pub fn variable(&self) -> Option<&str> {
+        self.variable.as_deref()
     }
 
-    /// The form logs and `check` show: the service, and the first eight hex digits of
-    /// the account's sha256. A token pasted as the account is still a valid reference,
-    /// so the account itself never reaches a log (review L5).
-    pub fn redacted(&self) -> String {
-        use sha2::{Digest, Sha256};
-        use std::fmt::Write as _;
-        let canonical = self.to_string();
-        // The canonical form has exactly one '/' after the scheme: a '/' inside the
-        // service is percent-encoded.
-        let service_end = canonical.rfind('/').unwrap_or(canonical.len());
-        let mut out = String::with_capacity(service_end + 18);
-        out.push_str(&canonical[..service_end]);
-        out.push_str("/<sha256:");
-        for byte in Sha256::digest(self.account.as_bytes()).iter().take(4) {
-            // Writing to a String cannot fail.
-            let _ = write!(out, "{byte:02x}");
-        }
-        out.push('>');
-        out
+    /// The form for logs. The label is left out: a file can say anything there.
+    pub fn short(&self) -> String {
+        format!("[azukari:{}]", self.id)
     }
 }
 
-/// The canonical spelling: lower-case `secret://`, every byte outside the character
-/// class percent-encoded, so `parse(r.to_string()) == r`.
+impl PartialEq for Reference {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Reference {}
+
+impl PartialOrd for Reference {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Reference {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.id.cmp(&other.id)
+    }
+}
+
+impl Hash for Reference {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("secret://")?;
-        encode(f, &self.service, is_service_byte)?;
-        f.write_str("/")?;
-        encode(f, &self.account, is_account_byte)
-    }
-}
-
-fn encode(f: &mut fmt::Formatter<'_>, text: &str, keep: fn(u8) -> bool) -> fmt::Result {
-    for &byte in text.as_bytes() {
-        if keep(byte) {
-            write!(f, "{}", char::from(byte))?;
-        } else {
-            write!(f, "%{byte:02X}")?;
+        match &self.variable {
+            Some(variable) => write!(f, "[azukari:{variable}:{}]", self.id),
+            None => write!(f, "[azukari:{}]", self.id),
         }
     }
-    Ok(())
 }
 
-fn is_service_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-}
-
-fn is_account_byte(byte: u8) -> bool {
-    is_service_byte(byte) || byte == b'@'
-}
-
-/// A byte that can continue a reference token when scanning free text.
-fn is_token_byte(byte: u8) -> bool {
-    is_account_byte(byte) || matches!(byte, b'%' | b'/')
-}
-
-/// A reference found inside a larger text: its byte range and what parsing it gave.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Embedded {
-    pub range: Range<usize>,
-    pub parsed: Result<Reference, RefError>,
+/// A name every shell and every program's environment takes.
+pub fn is_variable(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Parses a whole text as one reference.
@@ -155,104 +178,89 @@ pub fn parse(text: &str) -> Result<Reference, RefError> {
 
 /// Parses raw bytes (an environment value) as one reference.
 pub fn parse_bytes(bytes: &[u8]) -> Result<Reference, RefError> {
-    let Some(start) = scheme_len(bytes) else {
+    if starts(bytes, OLD) {
+        return Err(RefError::Old);
+    }
+    if !starts(bytes, OPEN) {
         return Err(RefError::NotAReference);
-    };
+    }
     if bytes.len() > MAX_REFERENCE_LEN {
         return Err(RefError::TooLong);
     }
-    let body = &bytes[start..];
-    let Some(slash) = body.iter().position(|&b| b == b'/') else {
-        return Err(RefError::MissingAccount);
+    let body = bytes[OPEN.len()..]
+        .strip_suffix(b"]")
+        .ok_or(RefError::Unclosed)?;
+    let body = std::str::from_utf8(body).map_err(|_| RefError::BadVariable)?;
+    let (variable, id) = match body.rsplit_once(':') {
+        Some((variable, id)) => (Some(variable), id),
+        None => (None, body),
     };
-    let (service, account) = (&body[..slash], &body[slash + 1..]);
-    if account.contains(&b'/') {
-        return Err(RefError::ExtraSegment);
+    if variable.is_some_and(|name| !is_variable(name)) {
+        return Err(RefError::BadVariable);
     }
-    if service.is_empty() {
-        return Err(RefError::EmptyService);
-    }
-    if account.is_empty() {
-        return Err(RefError::EmptyAccount);
-    }
-    let service = decode(service, start, is_service_byte)?;
-    let account = decode(account, start + slash + 1, is_account_byte)?;
-    Reference::new(&service, &account)
+    let id = Id::parse(id).ok_or(RefError::BadId)?;
+    Ok(Reference::new(id, variable))
 }
 
-/// Decodes one component; `base` is its offset in the whole text, for error reports.
-fn decode(raw: &[u8], base: usize, allowed: fn(u8) -> bool) -> Result<String, RefError> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut index = 0;
-    while index < raw.len() {
-        let byte = raw[index];
-        if byte == b'%' {
-            let escape = raw
-                .get(index + 1..index + 3)
-                .and_then(|hex| std::str::from_utf8(hex).ok())
-                .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-            let Some(decoded) = escape else {
-                return Err(RefError::BadEscape {
-                    offset: base + index,
-                });
-            };
-            out.push(decoded);
-            index += 3;
-        } else if allowed(byte) {
-            out.push(byte);
-            index += 1;
-        } else {
-            return Err(RefError::InvalidChar {
-                offset: base + index,
-            });
-        }
-    }
-    String::from_utf8(out).map_err(|_| RefError::NotUtf8)
+fn starts(bytes: &[u8], word: &[u8]) -> bool {
+    bytes
+        .get(..word.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(word))
 }
 
-/// The length of the scheme `bytes` starts with, compared case-insensitively
-/// (RFC 3986 §3.1), or `None`.
-pub fn scheme_len(bytes: &[u8]) -> Option<usize> {
-    SCHEMES
-        .iter()
-        .find(|scheme| {
-            bytes
-                .get(..scheme.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-        })
-        .map(|scheme| scheme.len())
+/// Whether `bytes` is meant as a reference, of the old form too, usable or not.
+pub fn looks_like_one(bytes: &[u8]) -> bool {
+    starts(bytes, OPEN) || starts(bytes, OLD)
 }
 
-/// Whether a scheme appears anywhere in `bytes`.
-pub fn contains_scheme(bytes: &[u8]) -> bool {
-    (0..bytes.len()).any(|index| scheme_len(&bytes[index..]).is_some())
+/// Whether a reference of either form appears anywhere in `bytes`.
+pub fn contains_one(bytes: &[u8]) -> bool {
+    (0..bytes.len()).any(|index| looks_like_one(&bytes[index..]))
 }
 
-/// Every reference-looking token in a free text: the scheme followed by the longest run
-/// of bytes that can belong to a reference. A token that does not parse is still
-/// reported, with its error, so a caller can fail closed on it.
+/// A reference found inside a larger text: its byte range and what parsing it gave.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Embedded {
+    pub range: Range<usize>,
+    pub parsed: Result<Reference, RefError>,
+}
+
+/// Every reference in a free text. One that does not parse is still reported, with its
+/// error, so a caller can fail closed on it; so is one of the old form.
 pub fn scan(text: &str) -> Vec<Embedded> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
-        let Some(scheme) = scheme_len(&bytes[index..]) else {
+        let rest = &bytes[index..];
+        let length = if starts(rest, OPEN) {
+            let run = run_of(&rest[OPEN.len()..], |b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-')
+            });
+            let end = OPEN.len() + run;
+            end + usize::from(rest.get(end) == Some(&b']'))
+        } else if starts(rest, OLD) {
+            OLD.len() + run_of(&rest[OLD.len()..], is_old_byte)
+        } else {
             index += 1;
             continue;
         };
-        let body = index + scheme;
-        let end = bytes[body..]
-            .iter()
-            .position(|&b| !is_token_byte(b))
-            .map_or(bytes.len(), |length| body + length);
         found.push(Embedded {
-            range: index..end,
-            parsed: parse_bytes(&bytes[index..end]),
+            range: index..index + length,
+            parsed: parse_bytes(&rest[..length]),
         });
-        index = end.max(index + 1);
+        index += length;
     }
     found
+}
+
+/// A byte that can be part of a `secret://` reference after its scheme.
+fn is_old_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'@' | b'%' | b'/')
+}
+
+fn run_of(bytes: &[u8], keep: impl Fn(u8) -> bool) -> usize {
+    bytes.iter().position(|&b| !keep(b)).unwrap_or(bytes.len())
 }
 
 #[cfg(test)]

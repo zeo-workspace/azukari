@@ -1,9 +1,9 @@
-//! Where values come from. The binary wires the Secret Service (`oo7_store`); tests wire
-//! `InMemorySecretStore`. A later `systemd-creds` backend fits the same trait.
+//! Where values come from. The binary asks the agent (`agent_store`); tests keep them in
+//! memory.
 
 use crate::reference::Reference;
+use crate::secret::{Details, Home};
 use std::fmt;
-use std::future::Future;
 use zeroize::Zeroizing;
 
 /// A secret's bytes, wiped when dropped. A newtype so that no `{:?}` anywhere can print
@@ -32,88 +32,78 @@ impl std::ops::Deref for SecretValue {
 }
 
 /// Why a lookup could not answer. "Not found" is not an error: it is `Ok(None)`.
-/// The strings carry diagnostics from the store (a D-Bus error), never a value.
+/// The strings carry diagnostics, never a value.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum StoreError {
-    /// The item or its collection is locked; azukari never prompts to unlock.
-    Locked,
+    /// `azukari init` was never run.
+    NoSafe,
     /// The operator did not release it.
     Denied,
-    /// azukari's safe is closed, and this question does not open it.
+    /// The safe is closed, and this question does not open it.
     SafeClosed,
-    /// The store cannot be reached (no session bus, no Secret Service provider).
+    /// The agent cannot be reached.
     Unavailable(String),
-    /// The store answered with an error.
     Failed(String),
-    /// Several items carry these attributes. Which one is current cannot be known (a
-    /// stale copy left beside a rotated key), so none is used (operator, 2026-11-22).
+    /// Several entries have this ID, copied in `KeePassXC`. Which one is current cannot be
+    /// known, so none is used.
     Ambiguous(usize),
-    /// The provider would only open a plain session, and plain was not allowed.
-    EncryptionRefused,
 }
 
 impl StoreError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Locked => "locked",
+            Self::NoSafe => "no_safe",
             Self::Denied => "denied",
             Self::SafeClosed => "safe_closed",
             Self::Unavailable(_) => "unavailable",
             Self::Failed(_) => "store_error",
             Self::Ambiguous(_) => "ambiguous",
-            Self::EncryptionRefused => "encryption_refused",
         }
     }
 
     pub fn detail(&self) -> Option<String> {
-        match self {
-            Self::Locked => None,
-            Self::Denied => Some("not released in azukari's window".to_owned()),
-            Self::SafeClosed => Some("open it with azukari open".to_owned()),
-            Self::Unavailable(detail) | Self::Failed(detail) => Some(detail.clone()),
-            Self::Ambiguous(count) => Some(format!(
-                "{count} items match; remove the duplicate so exactly one remains"
-            )),
-            Self::EncryptionRefused => Some(
-                "the Secret Service refused an encrypted session; pass --allow-plain-session \
-                 to accept a plain one"
-                    .to_owned(),
-            ),
-        }
-    }
-
-    /// The store itself is gone or hung: asking it again about another reference
-    /// would only fail the same way, slower.
-    pub fn is_store_wide(&self) -> bool {
-        matches!(self, Self::Unavailable(_) | Self::EncryptionRefused)
+        Some(match self {
+            Self::NoSafe => "there is no safe yet; create one with azukari init".to_owned(),
+            Self::Denied => "azukari asked, and it was not released".to_owned(),
+            Self::SafeClosed => "open it with azukari open".to_owned(),
+            Self::Unavailable(detail) | Self::Failed(detail) => detail.clone(),
+            Self::Ambiguous(count) => {
+                format!("{count} entries have this ID; delete the copies in KeePassXC")
+            }
+        })
     }
 }
 
-/// Looks a reference up by its `service` and `account` attributes.
+/// Answers for references. Each call takes all of them, because the operator is asked once
+/// about everything that is needed together; the answers are in the order of the questions.
 pub trait SecretStore {
-    /// Told once, before a run's lookups, everything it will read, so that a store that
-    /// asks the operator asks one time. Not bound by the lookup timeout.
-    fn prepare(&self, _references: &[Reference]) -> impl Future<Output = ()> {
-        std::future::ready(())
-    }
+    fn lookup(&self, references: &[Reference]) -> Vec<Result<Option<SecretValue>, StoreError>>;
 
-    /// The value of the one item that matches.
-    fn lookup(
+    /// Whether each one exists, without its value and without asking the operator.
+    fn probe(&self, references: &[Reference]) -> Vec<Result<bool, StoreError>>;
+}
+
+/// A value on its way into the safe.
+#[derive(Clone, Debug)]
+pub struct NewSecret {
+    pub home: Home,
+    pub details: Details,
+    pub value: SecretValue,
+}
+
+/// A store that also takes values in, for `import`.
+pub trait Keeper: SecretStore {
+    /// Stores each value, or finds the secret that has it already. One reference per value,
+    /// or an error, after which some may be stored: asking again finds those.
+    fn keep(&self, secrets: &[NewSecret]) -> Result<Vec<Reference>, StoreError>;
+
+    /// The secret that had each `secret://` reference. `homes` is where the ones not found
+    /// are about to be stored: one password opens it all.
+    fn once_was(
         &self,
-        reference: &Reference,
-    ) -> impl Future<Output = Result<Option<SecretValue>, StoreError>>;
-
-    /// Whether exactly one unlocked item matches, without reading its value: `check`
-    /// must not fetch secrets (a provider may ask the operator about every read).
-    fn probe(&self, reference: &Reference) -> impl Future<Output = Result<bool, StoreError>>;
-
-    /// Stores a new item. The caller looked first and found none; an item that appears in
-    /// between is not replaced, and the next lookup answers `Ambiguous`.
-    fn create(
-        &self,
-        reference: &Reference,
-        value: &SecretValue,
-    ) -> impl Future<Output = Result<(), StoreError>>;
+        old: &[String],
+        homes: &[Home],
+    ) -> Result<Vec<Option<Reference>>, StoreError>;
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -121,41 +111,49 @@ pub use memory::InMemorySecretStore;
 
 #[cfg(any(test, feature = "test-support"))]
 mod memory {
-    use super::{SecretStore, SecretValue, StoreError};
-    use crate::reference::Reference;
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use super::{Details, Home, Keeper, NewSecret, SecretStore, SecretValue, StoreError};
+    use crate::reference::{Id, Reference};
+    use std::cell::{Cell, RefCell};
     use std::fmt;
-    use std::future::Future;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone)]
     enum Entry {
         Value(SecretValue),
-        Locked,
-        Hang,
-        Ambiguous(usize),
+        Fails(StoreError),
     }
 
-    /// A store held in memory, for tests: values, locked items, ambiguous ones, and
-    /// items whose lookup never completes (a wallet prompt nobody answers). Compiled
-    /// only for tests and the `test-support` feature, never into a release.
+    struct Kept {
+        id: Id,
+        home: Home,
+        details: Details,
+        entry: Entry,
+    }
+
+    /// A store held in memory, for tests. Compiled only for them and the `test-support`
+    /// feature, never into a release.
     #[derive(Default)]
     pub struct InMemorySecretStore {
-        entries: RefCell<BTreeMap<(String, String), Entry>>,
-        unavailable: bool,
+        kept: RefCell<Vec<Kept>>,
+        /// Every answer is this error, as if the agent could not be reached.
+        broken: Option<StoreError>,
         read_only: bool,
         garbles: bool,
-        lookups: AtomicUsize,
-        probes: AtomicUsize,
+        lookups: Cell<usize>,
+        probes: Cell<usize>,
     }
 
     impl fmt::Debug for InMemorySecretStore {
-        // Keys only: a value must not reach a log even through an assertion message.
+        // IDs only: a value must not reach a log even through an assertion message.
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let ids: Vec<Id> = self
+                .kept
+                .borrow()
+                .iter()
+                .map(|one| one.id.clone())
+                .collect();
             f.debug_struct("InMemorySecretStore")
-                .field("items", &self.entries.borrow().keys().collect::<Vec<_>>())
-                .field("unavailable", &self.unavailable)
+                .field("items", &ids)
+                .field("broken", &self.broken)
                 .finish_non_exhaustive()
         }
     }
@@ -165,40 +163,35 @@ mod memory {
             Self::default()
         }
 
-        /// A store whose every lookup fails as if the session bus were down.
-        pub fn unavailable() -> Self {
+        /// A store whose every answer is `error`.
+        pub fn broken(error: StoreError) -> Self {
             Self {
-                unavailable: true,
+                broken: Some(error),
                 ..Self::default()
             }
         }
 
         #[must_use]
-        pub fn with_value(self, service: &str, account: &str, value: &[u8]) -> Self {
-            self.with(
-                service,
-                account,
-                Entry::Value(SecretValue::new(value.to_vec())),
-            )
+        pub fn with_value(self, reference: &str, value: &[u8]) -> Self {
+            self.with(reference, Entry::Value(SecretValue::new(value.to_vec())))
         }
 
         #[must_use]
-        pub fn with_locked(self, service: &str, account: &str) -> Self {
-            self.with(service, account, Entry::Locked)
+        pub fn with_error(self, reference: &str, error: StoreError) -> Self {
+            self.with(reference, Entry::Fails(error))
         }
 
+        /// A value that came from a `secret://` reference.
         #[must_use]
-        pub fn with_hang(self, service: &str, account: &str) -> Self {
-            self.with(service, account, Entry::Hang)
+        pub fn with_old(self, reference: &str, old: &str, value: &[u8]) -> Self {
+            let store = self.with_value(reference, value);
+            if let Some(one) = store.kept.borrow_mut().last_mut() {
+                one.details.was = Some(old.to_owned());
+            }
+            store
         }
 
-        /// `count` items carrying the same attributes.
-        #[must_use]
-        pub fn with_ambiguous(self, service: &str, account: &str, count: usize) -> Self {
-            self.with(service, account, Entry::Ambiguous(count))
-        }
-
-        /// A store that answers lookups and refuses new items.
+        /// A store that answers lookups and refuses new values.
         #[must_use]
         pub fn read_only(mut self) -> Self {
             self.read_only = true;
@@ -212,75 +205,131 @@ mod memory {
             self
         }
 
-        fn with(self, service: &str, account: &str, entry: Entry) -> Self {
-            self.entries
-                .borrow_mut()
-                .insert((service.to_owned(), account.to_owned()), entry);
+        fn with(self, reference: &str, entry: Entry) -> Self {
+            let reference = match crate::reference::parse(reference) {
+                Ok(reference) => reference,
+                Err(error) => panic!("{reference}: {error:?}"),
+            };
+            self.kept.borrow_mut().push(Kept {
+                id: reference.id().clone(),
+                home: Home::Shared,
+                details: Details::for_variable(reference.variable().unwrap_or("KEY")),
+                entry,
+            });
             self
         }
 
-        /// How many values were read, to prove deduplication and the no-reference path.
+        /// How many values were asked for, to prove deduplication and the no-reference path.
         pub fn lookups(&self) -> usize {
-            self.lookups.load(Ordering::Relaxed)
+            self.lookups.get()
         }
 
-        /// How many existence probes were made.
         pub fn probes(&self) -> usize {
-            self.probes.load(Ordering::Relaxed)
+            self.probes.get()
         }
 
-        async fn find(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
-            if self.unavailable {
-                return Err(StoreError::Unavailable(
-                    "in-memory store set unavailable".into(),
-                ));
+        /// What was stored: its reference, where, and everything known about it.
+        pub fn contents(&self) -> Vec<(Reference, Home, Details)> {
+            self.kept
+                .borrow()
+                .iter()
+                .map(|one| {
+                    (
+                        Reference::new(one.id.clone(), Some(&one.details.variable)),
+                        one.home.clone(),
+                        one.details.clone(),
+                    )
+                })
+                .collect()
+        }
+
+        fn find(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
+            if let Some(error) = &self.broken {
+                return Err(error.clone());
             }
-            let key = (
-                reference.service().to_owned(),
-                reference.account().to_owned(),
-            );
-            let entry = self.entries.borrow().get(&key).cloned();
-            match entry {
+            let kept = self.kept.borrow();
+            match kept.iter().find(|one| one.id == *reference.id()) {
                 None => Ok(None),
-                Some(Entry::Value(value)) => Ok(Some(value)),
-                Some(Entry::Locked) => Err(StoreError::Locked),
-                Some(Entry::Ambiguous(count)) => Err(StoreError::Ambiguous(count)),
-                Some(Entry::Hang) => std::future::pending().await,
+                Some(one) => match &one.entry {
+                    Entry::Value(value) => Ok(Some(value.clone())),
+                    Entry::Fails(error) => Err(error.clone()),
+                },
             }
         }
     }
 
     impl SecretStore for InMemorySecretStore {
-        async fn lookup(&self, reference: &Reference) -> Result<Option<SecretValue>, StoreError> {
-            self.lookups.fetch_add(1, Ordering::Relaxed);
-            self.find(reference).await
+        fn lookup(&self, references: &[Reference]) -> Vec<Result<Option<SecretValue>, StoreError>> {
+            self.lookups.set(self.lookups.get() + references.len());
+            references.iter().map(|one| self.find(one)).collect()
         }
 
-        async fn probe(&self, reference: &Reference) -> Result<bool, StoreError> {
-            self.probes.fetch_add(1, Ordering::Relaxed);
-            self.find(reference).await.map(|found| found.is_some())
+        fn probe(&self, references: &[Reference]) -> Vec<Result<bool, StoreError>> {
+            self.probes.set(self.probes.get() + references.len());
+            references
+                .iter()
+                .map(|one| self.find(one).map(|found| found.is_some()))
+                .collect()
         }
+    }
 
-        fn create(
-            &self,
-            reference: &Reference,
-            value: &SecretValue,
-        ) -> impl Future<Output = Result<(), StoreError>> {
-            if self.read_only {
-                let refused = StoreError::Failed("in-memory store set read-only".into());
-                return std::future::ready(Err(refused));
+    impl Keeper for InMemorySecretStore {
+        fn keep(&self, secrets: &[NewSecret]) -> Result<Vec<Reference>, StoreError> {
+            if let Some(error) = &self.broken {
+                return Err(error.clone());
             }
-            let kept = if self.garbles {
+            if self.read_only {
+                return Err(StoreError::Failed("read only".to_owned()));
+            }
+            secrets.iter().map(|one| self.keep_one(one)).collect()
+        }
+
+        fn once_was(
+            &self,
+            old: &[String],
+            _: &[Home],
+        ) -> Result<Vec<Option<Reference>>, StoreError> {
+            if let Some(error) = &self.broken {
+                return Err(error.clone());
+            }
+            let contents = self.contents();
+            Ok(old
+                .iter()
+                .map(|old| {
+                    contents
+                        .iter()
+                        .find(|(_, _, details)| details.was.as_ref() == Some(old))
+                        .map(|(reference, ..)| reference.clone())
+                })
+                .collect())
+        }
+    }
+
+    impl InMemorySecretStore {
+        fn keep_one(&self, new: &NewSecret) -> Result<Reference, StoreError> {
+            let label = Some(new.details.variable.as_str());
+            let mut kept = self.kept.borrow_mut();
+            let same = kept.iter().find(|one| {
+                one.home == new.home
+                    && one.details.variable == new.details.variable
+                    && matches!(&one.entry, Entry::Value(known) if **known == *new.value)
+            });
+            if let Some(same) = same {
+                return Ok(Reference::new(same.id.clone(), label));
+            }
+            let id = Id::random().map_err(|e| StoreError::Failed(e.to_string()))?;
+            let stored = if self.garbles {
                 SecretValue::new(b"something else".to_vec())
             } else {
-                value.clone()
+                new.value.clone()
             };
-            let key = (
-                reference.service().to_owned(),
-                reference.account().to_owned(),
-            );
-            self.entries.borrow_mut().insert(key, Entry::Value(kept));
-            std::future::ready(Ok(()))
+            kept.push(Kept {
+                id: id.clone(),
+                home: new.home.clone(),
+                details: new.details.clone(),
+                entry: Entry::Value(stored),
+            });
+            Ok(Reference::new(id, label))
         }
     }
 }

@@ -4,12 +4,13 @@
 //! Read through `RawValue`, whose slices point into the original text: that gives the
 //! byte range of each value, so a 600 KB file changes only where a key was.
 
-use super::document::{Document, Edit, Kind, Move, Skipped, plain_component};
-use crate::cli::{self, Mode, is_env_name};
+use super::document::{Document, Edit, Kind, Move, Origin, Skipped, tidy};
+use crate::cli::{self, Mode};
 use crate::plaintext::{
     argument_looks_secret, header_looks_secret, is_indirect, looks_like_secret,
 };
-use crate::reference::{self, Reference};
+use crate::reference::{self, is_variable};
+use crate::secret::Details;
 use crate::store::SecretValue;
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -18,9 +19,6 @@ use std::fmt;
 use std::ops::Range;
 use std::path::Path;
 use zeroize::Zeroizing;
-
-/// The service Zeo stores a moved MCP key under (its patch 0271); one name for both.
-const SERVICE: &str = "zeo-mcp";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JsonError {
@@ -166,7 +164,7 @@ fn scan_servers(
             if !wanted {
                 continue;
             }
-            if !is_env_name(&variable) {
+            if !is_variable(&variable) {
                 document
                     .skipped
                     .push(skipped(&variable, "azukari cannot name this variable"));
@@ -192,15 +190,16 @@ fn scan_servers(
             }
         }
         for (variable, value, range) in found {
-            let account = plain_component(&format!("{server}.{variable}"));
-            // Neither part can be empty or hold a control character here.
-            let wanted = Reference::new(SERVICE, &account).map_err(|_| JsonError::Invalid)?;
             document.moves.push(Move {
                 place: place.clone(),
-                variable,
-                wanted,
-                value: SecretValue::new(value.as_bytes().to_vec()),
+                details: tidy(Details {
+                    service: server.clone(),
+                    ..Details::for_variable(&variable)
+                }),
+                project: (!project.is_empty()).then(|| project.into()),
+                origin: Origin::Text(SecretValue::new(value.as_bytes().to_vec())),
                 range,
+                quoted: true,
             });
         }
     }
@@ -236,11 +235,8 @@ fn wrap(
         added.push(format!("\"{name}\""));
     };
     if is_azukari {
-        let Ok(cli::Invocation {
-            mode: Mode::Exec {
-                names: known, fds, ..
-            },
-            ..
+        let Ok(Mode::Exec {
+            names: known, fds, ..
         }) = cli::parse(args.iter().map(OsString::from))
         else {
             return Err("azukari already starts it, in a way import does not change");
@@ -255,10 +251,8 @@ fn wrap(
         }
     } else {
         // azukari refuses these, so the server would stop starting.
-        if reference::contains_scheme(command.as_bytes())
-            || args
-                .iter()
-                .any(|a| reference::contains_scheme(a.as_bytes()))
+        if reference::contains_one(command.as_bytes())
+            || args.iter().any(|a| reference::contains_one(a.as_bytes()))
         {
             return Err("its arguments hold a reference, which azukari refuses");
         }

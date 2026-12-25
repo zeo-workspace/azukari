@@ -1,32 +1,27 @@
 //! `check [--json] [--env NAME]... [FILE…]`: whether each reference resolves, without
-//! its value (R9). It probes — search and lock state — and never reads a secret
-//! (review M1): a provider may ask the operator about every read, and a health command
-//! that raises prompts trains them to approve unexpected ones.
+//! its value (R9). It neither opens the safe nor asks the operator (review M1): a health
+//! command that raises windows trains them to approve unexpected ones.
 //!
 //! Sources: the files given (references scanned out of their text, by line, in any
 //! format); else the variables named with `--env` (exactly what an exec would
 //! resolve); else every reference in the environment.
 
-use crate::reference::{self, Reference};
-use crate::resolve::{Failure, Reason, elapsed_ms, named_reference};
+use crate::reference::{self, OLD_HINT, RefError, Reference};
+use crate::resolve::{Failure, Reason, named_reference};
 use crate::store::SecretStore;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Item {
     pub source: String,
-    /// Redacted reference (service and a hash of the account); `None` when the text did
-    /// not parse, since a malformed reference may be a literal key.
+    /// `None` when the text did not parse: it may be a literal key.
     #[serde(rename = "ref")]
     pub reference: Option<String>,
     pub status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -83,11 +78,12 @@ impl Report {
 }
 
 /// Control characters as `\u{…}`: an env name or a path must not drive the terminal
-/// (review I5). JSON output is escaped by `serde_json` already.
+/// (review I5), and a command must not be shown in another order than it runs or with a part
+/// that cannot be seen. JSON output is escaped by `serde_json` already.
 pub fn escape(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            if c.is_control() || is_unseen(c) {
                 c.escape_unicode().to_string()
             } else {
                 c.to_string()
@@ -96,24 +92,26 @@ pub fn escape(text: &str) -> String {
         .collect()
 }
 
+/// Marks that turn the text around or take no room. Not the two joiners (U+200C, U+200D):
+/// scripts and emoji need them.
+fn is_unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'
+        | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
 enum Found {
     Reference(Reference),
     Problem(&'static str, Option<String>),
 }
 
-#[derive(Clone)]
-struct Outcome {
-    status: &'static str,
-    ms: u64,
-    detail: Option<String>,
-}
-
-pub async fn check<S: SecretStore>(
+pub fn check<S: SecretStore>(
     files: &[PathBuf],
     names: &[OsString],
     env: &[(OsString, OsString)],
     store: &S,
-    timeout: Duration,
 ) -> Report {
     let found = if !files.is_empty() {
         from_files(files)
@@ -122,79 +120,69 @@ pub async fn check<S: SecretStore>(
     } else {
         from_env(env)
     };
-    let mut cache: BTreeMap<Reference, Outcome> = BTreeMap::new();
-    // Once the store itself is gone or hung, every later reference gets the same
-    // answer without asking again: one timeout in total, not one per reference (L2).
-    let mut store_down: Option<Outcome> = None;
-    let mut items = Vec::with_capacity(found.len());
-    for (source, found) in found {
-        let reference = match found {
-            Found::Problem(status, detail) => {
-                items.push(Item {
-                    source,
-                    reference: None,
-                    status,
-                    ms: None,
-                    detail,
-                });
-                continue;
-            }
-            Found::Reference(reference) => reference,
-        };
-        let outcome = if let Some(known) = cache.get(&reference) {
-            known.clone()
-        } else if let Some(down) = &store_down {
-            down.clone()
-        } else {
-            let started = Instant::now();
-            let result = probe(store, &reference, timeout).await;
-            let outcome = match &result {
-                Ok(()) => Outcome {
-                    status: "ok",
-                    ms: elapsed_ms(started),
-                    detail: None,
-                },
-                Err(reason) => Outcome {
-                    status: reason.code(),
-                    ms: elapsed_ms(started),
-                    detail: reason.detail(),
-                },
+    let mut wanted: Vec<Reference> = found
+        .iter()
+        .filter_map(|(_, one)| match one {
+            Found::Reference(reference) => Some(reference.clone()),
+            Found::Problem(..) => None,
+        })
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    let answers = if wanted.is_empty() {
+        Vec::new()
+    } else {
+        store.probe(&wanted)
+    };
+    let outcomes: BTreeMap<Reference, (&'static str, Option<String>)> = wanted
+        .into_iter()
+        .zip(answers.into_iter().map(|answer| {
+            let reason = match answer {
+                Ok(true) => return ("ok", None),
+                Ok(false) => Reason::NotFound,
+                Err(error) => Reason::Store(error),
             };
-            if result.as_ref().is_err_and(Reason::is_store_wide) {
-                store_down = Some(outcome.clone());
+            (reason.code(), reason.detail())
+        }))
+        .collect();
+    let items = found
+        .into_iter()
+        .map(|(source, found)| match found {
+            Found::Problem(status, detail) => Item {
+                source,
+                reference: None,
+                status,
+                detail,
+            },
+            Found::Reference(reference) => {
+                let (status, detail) = outcomes
+                    .get(&reference)
+                    .cloned()
+                    .unwrap_or(("not_checked", None));
+                Item {
+                    source,
+                    reference: Some(reference.to_string()),
+                    status,
+                    detail,
+                }
             }
-            cache.insert(reference.clone(), outcome.clone());
-            outcome
-        };
-        items.push(Item {
-            source,
-            reference: Some(reference.redacted()),
-            status: outcome.status,
-            ms: Some(outcome.ms),
-            detail: outcome.detail,
-        });
-    }
+        })
+        .collect();
     Report { items }
 }
 
-async fn probe<S: SecretStore>(
-    store: &S,
-    reference: &Reference,
-    timeout: Duration,
-) -> Result<(), Reason> {
-    match tokio::time::timeout(timeout, store.probe(reference)).await {
-        Err(_) => Err(Reason::Timeout),
-        Ok(Err(error)) => Err(Reason::Store(error)),
-        Ok(Ok(false)) => Err(Reason::NotFound),
-        Ok(Ok(true)) => Ok(()),
-    }
+fn malformed(error: &RefError) -> Found {
+    let detail = if *error == RefError::Old {
+        OLD_HINT
+    } else {
+        error.code()
+    };
+    Found::Problem("malformed", Some(detail.to_owned()))
 }
 
 fn problem(failure: &Failure) -> Found {
     match failure {
-        Failure::Malformed { error, .. } => {
-            Found::Problem("malformed", Some(error.code().to_owned()))
-        }
+        Failure::Malformed { error, .. } => malformed(error),
         Failure::Embedded { .. } => Found::Problem("embedded", None),
         Failure::NotAReference { .. } => Found::Problem("not_a_reference", None),
         // Any other failure is a problem too: fail closed, never "ok".
@@ -205,7 +193,7 @@ fn problem(failure: &Failure) -> Found {
 fn from_env(env: &[(OsString, OsString)]) -> Vec<(String, Found)> {
     let mut found = Vec::new();
     for (name, value) in env {
-        if !reference::contains_scheme(value.as_bytes()) {
+        if !reference::contains_one(value.as_bytes()) {
             continue;
         }
         let var = name.to_string_lossy().into_owned();
@@ -260,7 +248,7 @@ fn from_files(files: &[PathBuf]) -> Vec<(String, Found)> {
                 let source = format!("{}:{}", path.display(), number + 1);
                 let entry = match embedded.parsed {
                     Ok(reference) => Found::Reference(reference),
-                    Err(error) => Found::Problem("malformed", Some(error.code().to_owned())),
+                    Err(error) => malformed(&error),
                 };
                 found.push((source, entry));
             }

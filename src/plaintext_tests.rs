@@ -21,7 +21,7 @@ fn settings_references_and_expansions_are_not() {
         ("API_KEY", "short"),
         ("API_KEY", "change me please"),
         ("API_KEY", ""),
-        ("API_KEY", "secret://figma/api-key"),
+        ("API_KEY", "[azukari:FIGMA_API_KEY:f1gma000]"),
         ("API_KEY", "$FIGMA_API_KEY"),
         ("API_KEY", "prefix-${FIGMA_API_KEY}"),
     ] {

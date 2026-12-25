@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_util::{peer, reference};
+use crate::test_util::{id, peer};
 use std::path::PathBuf;
 
 const NOW: Duration = Duration::from_secs(1_000);
@@ -7,7 +7,7 @@ const NOW: Duration = Duration::from_secs(1_000);
 #[test]
 fn a_grant_covers_only_what_was_shown() {
     let asked = peer(10, "npx server@1");
-    let key = reference("secret://svc/key");
+    let key = id("k7m2q9x4");
     let mut grants = Grants::default();
     grants.give(&asked, &key, HOUR, NOW);
     assert!(grants.allows(&asked, &key, NOW));
@@ -24,7 +24,7 @@ fn a_grant_covers_only_what_was_shown() {
             1 => other.session.started += 1,
             2 => other.purpose.folder = PathBuf::from("/elsewhere"),
             3 => other.purpose.program = PathBuf::from("/tmp/npx"),
-            4 => other.purpose.command.push("--more".into()),
+            4 => other.purpose.identity.push("--more".into()),
             _ => other.purpose.environment = "aa".into(),
         }
         others.push(other);
@@ -32,13 +32,13 @@ fn a_grant_covers_only_what_was_shown() {
     for other in &others {
         assert!(!grants.allows(other, &key, NOW), "{other:?}");
     }
-    assert!(!grants.allows(&asked, &reference("secret://svc/other"), NOW));
+    assert!(!grants.allows(&asked, &id("k7m2q9x5"), NOW));
 }
 
 #[test]
 fn a_grant_ends_with_its_time_or_its_session() {
     let asked = peer(10, "npx server@1");
-    let key = reference("secret://svc/key");
+    let key = id("k7m2q9x4");
     let mut grants = Grants::default();
     grants.give(&asked, &key, HOUR, NOW);
     assert!(grants.allows(
@@ -56,7 +56,7 @@ fn a_grant_ends_with_its_time_or_its_session() {
 #[test]
 fn a_no_is_remembered_for_a_moment_and_a_yes_ends_it() {
     let asked = peer(10, "npx server@1");
-    let key = reference("secret://svc/key");
+    let key = id("k7m2q9x4");
     let mut grants = Grants::default();
     grants.refuse(&asked, &key, NOW);
     assert!(grants.just_refused(&asked, &key, NOW));

@@ -8,6 +8,55 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+This will be 0.4.0. azukari now stands alone: no keyring, no desktop needed, and a safe for each
+project.
+
+### Before you update
+
+- **`secret://` references stop working.** Run `azukari import --apply FILE` on each file that has
+  one; it finds the value and writes the new reference. Zeo 0.67 and older still write the old form,
+  so update Zeo together with this version.
+- **azukari no longer reads KWallet, GNOME Keyring or any Secret Service.** Only `import` does, once,
+  with `secret-tool`, for the old references it replaces.
+- **Keys in a 0.3 safe are not used.** They stay in `agents.kdbx`, where KeePassXC shows them; add
+  them again.
+- Run `azukari lock` after the update: the old background process does not serve the new program.
+
+### Added
+
+- **`azukari tui`, the safe in a terminal.** It creates the safe, and lists, searches, adds, changes
+  and removes secrets. While it is open, what the commands of that terminal ask for is answered there,
+  without a window; with `--answer-all`, or without a graphical screen, what every command asks for.
+- **A safe for each project, and one shared.** The password opens only the ones in use, not
+  everything. KeePassXC opens `agents.kdbx` and with it all the others.
+- **What a key is for**: name, service, site, note, the last day it works (`--expires`) and the hosts
+  it may be sent to (`--hosts`). A key past its day is not released.
+- **`azukari list`, `edit` and `rm`.** A change is shown before it is made.
+- **`azukari attach`**: an application can show the questions of the commands it starts in its own
+  interface. The operator allows it with the password, which the application never sees.
+- **GTK 4 windows** on GNOME, beside the Kirigami ones on Plasma.
+- azukari understands kekkai's `--secret VARIABLE=host`: a key that would go to a host that is not
+  among its own is asked about every time.
+
+### Changed
+
+- **References are `[azukari:VARIABLE:ID]`**, or `[azukari:ID]` to show the code alone
+  (`--code-only`). The ID is random, so renaming a key breaks nothing.
+- `azukari add` takes the variable and prints the reference; it took the reference before.
+- A command outside the project a key belongs to is asked about every time.
+- A question about keys that are asked for every time no longer offers how long to release them.
+- `--headers` writes to a pipe only, as `get` does: not to a terminal, nor to a file.
+- azukari introduces itself to the agent before it reads a password or a value, and not after.
+
+### Removed
+
+- `--allow-plain-session`, `AZUKARI_TIMEOUT` and `add --replace` (use `edit --new-value`).
+- The dependencies `oo7`, `tokio` and everything they brought: 99 crates remain.
+
+### Fixed
+
+- A safe damaged in one particular place made azukari stop without a message. It is an error now.
+
 ## [0.3.0] — 2026-12-21
 
 ### Added

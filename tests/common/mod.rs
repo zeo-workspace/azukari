@@ -1,20 +1,20 @@
 //! Shared helpers for the integration tests. Every command starts from an empty
-//! environment and a session bus address that cannot exist, so no test can ever reach
-//! the operator's real Secret Service.
+//! environment, with no home and no runtime folder unless the test gives it its own: no
+//! test can reach the safe of whoever runs it.
 
 #![allow(dead_code)]
 
+#[cfg(feature = "test-support")]
+pub mod home;
+
 use sha2::{Digest, Sha256};
 use std::process::Command;
-
-pub const NO_BUS: &str = "unix:path=/nonexistent/azukari-test/bus";
 
 pub fn command(binary: &str) -> Command {
     let mut command = Command::new(binary);
     command
         .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS);
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin");
     command
 }
 

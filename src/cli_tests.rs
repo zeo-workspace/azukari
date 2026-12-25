@@ -1,25 +1,22 @@
 use super::*;
+use crate::agent::commands::{Add, Edit};
+use crate::secret::{Changes, Day, Policy};
 use std::ffi::OsString;
-use std::time::Duration;
 
 fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
-fn invocation(list: &[&str]) -> Invocation {
+fn mode(list: &[&str]) -> Mode {
     match parse(args(list)) {
-        Ok(invocation) => invocation,
+        Ok(mode) => mode,
         Err(error) => panic!("{list:?}: {error:?}"),
     }
 }
 
-fn mode(list: &[&str]) -> Mode {
-    invocation(list).mode
-}
-
 fn usage(list: &[&str]) -> UsageError {
     match parse(args(list)) {
-        Ok(invocation) => panic!("{list:?} should fail, got {invocation:?}"),
+        Ok(mode) => panic!("{list:?} should fail, got {mode:?}"),
         Err(error) => error,
     }
 }
@@ -128,10 +125,10 @@ fn headers_mode_takes_the_rest_as_specs() {
     assert_eq!(
         mode(&[
             "--headers",
-            "Authorization=Bearer secret://github/pat",
+            "Authorization=Bearer [azukari:g1thvb00]",
             "X-A=b"
         ]),
-        Mode::Headers(args(&["Authorization=Bearer secret://github/pat", "X-A=b"]))
+        Mode::Headers(args(&["Authorization=Bearer [azukari:g1thvb00]", "X-A=b"]))
     );
     assert_eq!(usage(&["--headers"]), UsageError::EmptyHeaders);
 }
@@ -160,15 +157,13 @@ fn check_mode_takes_json_names_and_files() {
     );
 }
 
+/// Gone with the keyring in 0.4: a configuration that still has it should hear about it.
 #[test]
-fn plain_sessions_need_an_explicit_flag() {
-    // Review M2: the encrypted (DH) session is required unless the config says otherwise.
-    assert!(!invocation(&["--", "server"]).allow_plain_session);
-    let exec_mode = invocation(&["--allow-plain-session", "--env", "K", "--", "server"]);
-    assert!(exec_mode.allow_plain_session);
-    assert_eq!(exec_mode.mode, exec(&["K"], &[], &["server"]));
-    assert!(invocation(&["--allow-plain-session", "--headers", "A=b"]).allow_plain_session);
-    assert!(invocation(&["check", "--allow-plain-session"]).allow_plain_session);
+fn the_flag_for_a_plain_keyring_session_is_unknown() {
+    assert_eq!(
+        usage(&["--allow-plain-session", "--", "server"]),
+        UsageError::UnknownOption { arg: 1 }
+    );
 }
 
 #[test]
@@ -184,67 +179,18 @@ fn help_and_version() {
     assert_eq!(mode(&["-V"]), Mode::Version);
 }
 
-fn settings(pairs: &[(&str, &str)]) -> Result<Settings, UsageError> {
-    let pairs: Vec<(String, OsString)> = pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
-        .collect();
-    settings_from(|name| {
-        pairs
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-    })
-}
-
-#[test]
-fn settings_default_to_five_seconds_error_level_and_no_plain_session() {
-    assert_eq!(
-        settings(&[]),
-        Ok(Settings {
-            timeout: Duration::from_secs(5),
-            log_level: crate::log::Level::Error,
-            allow_plain_session: false,
-        })
-    );
-}
-
-#[test]
-fn the_timeout_accepts_decimal_seconds() {
-    assert_eq!(
-        settings(&[("AZUKARI_TIMEOUT", "0.5")]).map(|s| s.timeout),
-        Ok(Duration::from_millis(500))
-    );
-    assert_eq!(
-        settings(&[("AZUKARI_TIMEOUT", "30")]).map(|s| s.timeout),
-        Ok(Duration::from_secs(30))
-    );
-}
-
-#[test]
-fn the_timeout_rejects_nonsense() {
-    for bad in ["0", "-1", "abc", "301", "", "1e3", "NaN", "inf"] {
-        assert!(
-            matches!(
-                settings(&[("AZUKARI_TIMEOUT", bad)]),
-                Err(UsageError::BadSetting {
-                    name: "AZUKARI_TIMEOUT",
-                    ..
-                })
-            ),
-            "{bad:?} should be rejected"
-        );
-    }
-}
-
 #[test]
 fn the_log_level_comes_from_azukari_log() {
-    assert_eq!(
-        settings(&[("AZUKARI_LOG", "debug")]).map(|s| s.log_level),
-        Ok(crate::log::Level::Debug)
-    );
+    let level = |value: Option<&str>| {
+        log_level_from(|name| {
+            assert_eq!(name, "AZUKARI_LOG");
+            value.map(OsString::from)
+        })
+    };
+    assert_eq!(level(None), Ok(Level::Error));
+    assert_eq!(level(Some("debug")), Ok(Level::Debug));
     assert!(matches!(
-        settings(&[("AZUKARI_LOG", "loud")]),
+        level(Some("loud")),
         Err(UsageError::BadSetting {
             name: "AZUKARI_LOG",
             ..
@@ -264,37 +210,57 @@ fn usage_errors_have_codes() {
 }
 
 #[test]
-fn get_takes_one_reference() {
+fn get_and_rm_take_one_reference() {
+    let one = "[azukari:k7m2q9x4]";
+    assert_eq!(mode(&["get", one]), Mode::Get(one.into()));
     assert_eq!(
-        mode(&["get", "secret://a/b"]),
-        Mode::Get("secret://a/b".into())
+        mode(&["rm", "--", one]),
+        Mode::Safe(Command::Remove(one.into()))
     );
-    assert!(invocation(&["get", "--allow-plain-session", "secret://a/b"]).allow_plain_session);
-    assert_eq!(usage(&["get"]), UsageError::MissingValue("get"));
-    assert_eq!(
-        usage(&["get", "secret://a/b", "secret://c/d"]),
-        UsageError::ExtraArgument { arg: 3 }
-    );
-    assert_eq!(usage(&["get", "-x"]), UsageError::UnknownOption { arg: 2 });
+    for command in ["get", "rm"] {
+        assert_eq!(usage(&[command]), UsageError::MissingValue(command));
+        assert_eq!(
+            usage(&[command, one, one]),
+            UsageError::ExtraArgument { arg: 3 }
+        );
+        assert_eq!(
+            usage(&[command, "-x"]),
+            UsageError::UnknownOption { arg: 2 }
+        );
+    }
+}
+
+fn import(apply: bool, names: &[&str], file: &str) -> Request {
+    Request {
+        apply,
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+        file: file.into(),
+        home: None,
+        code_only: false,
+    }
 }
 
 #[test]
 fn import_takes_one_file_and_changes_nothing_unless_told() {
-    let request = |apply, names: &[&str], file: &str| {
-        Mode::Import(Request {
-            apply,
-            names: args(names),
-            file: file.into(),
-        })
-    };
-    assert_eq!(mode(&["import", "f"]), request(false, &[], "f"));
+    assert_eq!(
+        mode(&["import", "f"]),
+        Mode::Import(import(false, &[], "f"))
+    );
     assert_eq!(
         mode(&["import", "--apply", "--env", "A", "--env=B", "f"]),
-        request(true, &["A", "B"], "f")
+        Mode::Import(import(true, &["A", "B"], "f"))
     );
     assert_eq!(
         mode(&["import", "--", "--apply"]),
-        request(false, &[], "--apply")
+        Mode::Import(import(false, &[], "--apply"))
+    );
+    assert_eq!(
+        mode(&["import", "--shared", "--code-only", "f"]),
+        Mode::Import(Request {
+            home: Some(Where::Shared),
+            code_only: true,
+            ..import(false, &[], "f")
+        })
     );
     assert_eq!(usage(&["import"]), UsageError::MissingValue("import"));
     assert_eq!(
@@ -308,8 +274,174 @@ fn import_takes_one_file_and_changes_nothing_unless_told() {
 }
 
 #[test]
+fn add_takes_a_variable_and_what_is_known_about_it() {
+    let bare = Add {
+        variable: "CF_TOKEN".into(),
+        home: None,
+        fields: Changes::default(),
+        stdin: false,
+        json: false,
+        code_only: false,
+    };
+    assert_eq!(
+        mode(&["add", "CF_TOKEN"]),
+        Mode::Safe(Command::Add(bare.clone()))
+    );
+    let full = mode(&[
+        "add",
+        "--project=/w/site",
+        "--name",
+        "DNS of example.com",
+        "--service",
+        "cloudflare",
+        "--hosts",
+        "api.cloudflare.com, X.example.com",
+        "--expires",
+        "2027-01-31",
+        "--policy=each",
+        "--stdin",
+        "--json",
+        "CF_TOKEN",
+    ]);
+    let expected = Add {
+        home: Some(Where::Project("/w/site".into())),
+        fields: Changes {
+            name: Some("DNS of example.com".into()),
+            service: Some("cloudflare".into()),
+            hosts: Some(vec!["api.cloudflare.com".into(), "x.example.com".into()]),
+            expires: Some(Day::parse("2027-01-31")),
+            policy: Some(Policy::Each),
+            ..Changes::default()
+        },
+        stdin: true,
+        json: true,
+        ..bare
+    };
+    assert_eq!(full, Mode::Safe(Command::Add(expected)));
+}
+
+#[test]
+fn what_add_cannot_take_is_named_by_position() {
+    assert_eq!(usage(&["add"]), UsageError::MissingValue("add"));
+    assert_eq!(
+        usage(&["add", "ghp-pasted"]),
+        UsageError::BadName { arg: 2 }
+    );
+    assert_eq!(
+        usage(&["add", "A", "B"]),
+        UsageError::ExtraArgument { arg: 3 }
+    );
+    assert_eq!(
+        usage(&["add", "--value", "x", "A"]),
+        UsageError::UnknownOption { arg: 2 }
+    );
+    assert_eq!(
+        usage(&["add", "--shared", "--project", "/w", "A"]),
+        UsageError::DuplicateName { arg: 3 }
+    );
+    for (option, value) in [
+        ("--policy", "always"),
+        ("--expires", "31/01/2027"),
+        ("--variable", "B"),
+    ] {
+        assert!(
+            matches!(usage(&["add", option, value, "A"]), UsageError::BadSetting { name, .. } if name == option),
+            "{option}"
+        );
+    }
+}
+
+#[test]
+fn edit_says_what_to_change() {
+    let one = "[azukari:k7m2q9x4]";
+    let bare = Edit {
+        reference: one.into(),
+        home: None,
+        changes: Changes::default(),
+        new_value: false,
+    };
+    assert_eq!(
+        mode(&["edit", "--new-value", one]),
+        Mode::Safe(Command::Edit(Edit {
+            new_value: true,
+            ..bare.clone()
+        }))
+    );
+    assert_eq!(
+        mode(&[
+            "edit",
+            one,
+            "--shared",
+            "--expires=never",
+            "--variable",
+            "B"
+        ]),
+        Mode::Safe(Command::Edit(Edit {
+            home: Some(Where::Shared),
+            changes: Changes {
+                variable: Some("B".into()),
+                expires: Some(None),
+                ..Changes::default()
+            },
+            ..bare
+        }))
+    );
+    assert_eq!(usage(&["edit"]), UsageError::MissingValue("edit"));
+    assert!(matches!(
+        usage(&["edit", one]),
+        UsageError::BadSetting { name: "edit", .. }
+    ));
+}
+
+#[test]
+fn the_plain_commands_take_their_flags_and_nothing_else() {
+    for (list, expected) in [
+        (&["init"][..], Command::Init),
+        (&["open"][..], Command::Open),
+        (&["lock"][..], Command::Lock),
+        (&["status", "--json"][..], Command::Status { json: true }),
+        (
+            &["list", "--all"][..],
+            Command::List {
+                json: false,
+                all: true,
+            },
+        ),
+    ] {
+        assert_eq!(mode(list), Mode::Safe(expected), "{list:?}");
+    }
+    assert_eq!(
+        mode(&["agent", "--background"]),
+        Mode::Agent { background: true }
+    );
+    assert_eq!(
+        usage(&["init", "--json"]),
+        UsageError::UnknownOption { arg: 2 }
+    );
+    assert_eq!(
+        usage(&["list", "--json=yes"]),
+        UsageError::UnknownOption { arg: 2 }
+    );
+    assert_eq!(usage(&["open", "x"]), UsageError::ExtraArgument { arg: 2 });
+}
+
+#[test]
+fn what_stays_to_answer_takes_no_command() {
+    assert_eq!(mode(&["tui"]), Mode::Tui { all: false });
+    assert_eq!(mode(&["tui", "--answer-all"]), Mode::Tui { all: true });
+    assert_eq!(mode(&["attach"]), Mode::Attach);
+    for name in ["tui", "attach"] {
+        assert_eq!(usage(&[name, "sh"]), UsageError::ExtraArgument { arg: 2 });
+        assert_eq!(
+            usage(&[name, "--all"]),
+            UsageError::UnknownOption { arg: 2 }
+        );
+    }
+}
+
+#[test]
 fn programs_named_as_a_subcommand_run_after_double_dash() {
-    for name in ["get", "import"] {
+    for name in SUBCOMMANDS {
         assert_eq!(mode(&["--", name, "x"]), exec(&[], &[], &[name, "x"]));
         assert_eq!(mode(&["--env", "A", name]), exec(&["A"], &[], &[name]));
     }

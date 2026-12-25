@@ -1,6 +1,7 @@
-// azukari's approval window. It is given names only, never a value, written by screen.rs
-// into this text where `request` is declared, and answers with one line on stderr: the request's own word, then what was released.
-// Anything else (closed, killed, no answer in time) releases nothing.
+// azukari's approval window on Plasma. It is given names only, never a value, written by
+// dialog.rs into this text where `request` is declared, and answers with one line on stderr:
+// the request's own word, then what was released. Anything else (closed, killed, no answer
+// in time) releases nothing. ask.js is the same window in GTK.
 
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -148,6 +149,16 @@ Kirigami.AbstractApplicationWindow {
                                 text: row.modelData.name
                             }
 
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                opacity: 0.75
+                                text: row.modelData.about
+                            }
+
                             // Whole, never cut: the end is where a bad command would hide.
                             QQC2.Label {
                                 Layout.fillWidth: true
@@ -192,6 +203,7 @@ Kirigami.AbstractApplicationWindow {
             id: lasts
 
             property string choice: "session"
+            visible: win.request.can_last
 
             QQC2.Label {
                 text: "Release for"

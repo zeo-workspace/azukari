@@ -1,270 +1,243 @@
 # azukari
 
-*azukari* (預かり, "held in custody"): the keyring holds the secret, and azukari only hands
-it to a command at the moment it starts.
+*azukari* (預かり, "held in custody") keeps your API keys in KeePass files and hands each one
+to the command that needs it, after asking you.
 
-API keys for MCP servers and other tools usually sit in plain text in configuration files
-(`settings.json`, `.mcp.json`, `~/.claude.json`) or, worse, in a command line, where every
-user on the machine can read them through `/proc/<pid>/cmdline`. azukari lets the file keep
-a **reference** instead, and resolves it from the Secret Service (KWallet, GNOME Keyring,
-KeePassXC, oo7-daemon) when the command starts.
+Keys for MCP servers and other tools usually sit in plain text in configuration files, where
+an agent, a backup or a commit can carry them away. With azukari the file holds a
+**reference** instead:
 
-It can also keep the keys in a safe of its own and **ask before it releases one**: see
-[Asking first](#asking-first).
+```text
+[azukari:FIGMA_API_KEY:k7m2q9x4]      the variable, for people, and the code that decides
+[azukari:k7m2q9x4]                    the same secret, showing the code alone
+```
 
-## Usage
+The code is random, not made from the key, so whoever reads it learns nothing.
 
-If the keys are already in a file, let azukari move them:
+azukari needs no keyring, no desktop and no other program: a terminal is enough. KeePassXC
+opens the same files.
+
+## Start
+
+```sh
+azukari tui
+```
+
+It creates the safe, and lists, adds, changes and removes secrets. To move the keys you
+already have in a file:
 
 ```sh
 azukari import ~/.claude.json            # shows what it would do, changes nothing
 azukari import --apply ~/.claude.json    # does it
 ```
 
-To set one up by hand, store the value once, with the standard tool:
-
-```sh
-printf %s 'the-key' | secret-tool store --label 'Figma API key' service figma account api-key
-```
-
-Put the reference in the environment, and azukari in front of the command, **naming**
-the variable it must resolve:
+To set one up by hand, `azukari add FIGMA_API_KEY` asks for the key and prints its reference.
+Put it in the environment, and azukari in front of the command, **naming** the variable:
 
 ```json
 "figma": {
   "command": "azukari",
-  "args": ["--env", "FIGMA_API_KEY", "--", "npx", "-y", "figma-developer-mcp", "--stdio"],
-  "env": { "FIGMA_API_KEY": "secret://figma/api-key" }
+  "args": ["--env", "FIGMA_API_KEY", "--", "npx", "-y", "figma-developer-mcp@0.13.3", "--stdio"],
+  "env": { "FIGMA_API_KEY": "[azukari:FIGMA_API_KEY:k7m2q9x4]" }
 }
 ```
 
-At start azukari replaces each variable named with `--env` by the one item stored with
-`service=SERVICE account=ACCOUNT`, then **execs** the command: same PID, same stdio,
-nothing left in between. If any named reference does not resolve — item missing, wallet
-locked, two items matching, an empty value, no session bus, timeout — it exits 2 before
-the command starts, naming the variable.
+When the server starts, azukari asks you, puts the key in that variable, and **becomes** the
+command: same process, nothing left in between. If anything named does not resolve, it exits 2
+and the command does not start.
 
-**Only named variables are resolved.** An MCP client hands its whole environment to every
-server it starts; resolving everything would turn one `GITHUB_TOKEN=secret://…` exported in
-a shell profile into a token inside every wrapped server. A reference in a variable that
-was not named is passed through untouched (the server sees the literal text, as it would
-without azukari), and azukari logs the variable's name once at `warn`.
+Only variables named with `--env` are resolved. A client hands its whole environment to every
+server; resolving all of it would give each server every key.
+
+## What you are asked
+
+Everything requested together is **one question**: who asks, in which folder, and for each key
+the exact command that would get it. You tick what to release and for how long.
+
+| `--policy` | azukari asks |
+|---|---|
+| `session` (default) | once per session, folder and command; for up to 8 hours |
+| `project` | once per folder and command, then remembered; for keys of little value |
+| `each` | every time |
+| `each+password` | every time, with the safe's password |
+
+- **An approval is tied to** the key, the session (the application or terminal that asks), the
+  folder, the program's file and its interpreter, the command line, and the variables that can
+  lead it to other code (`PATH`, `NODE_OPTIONS`, `npm_config_*`…). Change one and azukari asks
+  again.
+- **It asks every time**, whatever the policy, when the command runs outside the project the key
+  belongs to, or when a [kekkai](https://github.com/zeo-workspace/kekkai) jail would send the key
+  to a host that is not among its `--hosts`.
+- **A package without an exact version** (`npx -y some-mcp`) starts unticked: approving it would
+  also approve whatever is published tomorrow.
+- **A question you did not expect is the alarm.** Deny it, and look at what asked.
+- **A late answer counts**: the server may have given up by then (Claude Code waits 30 seconds,
+  Zeo 60), so reconnect it. A "no" holds for 30 seconds, so a server that retries does not ask
+  again at once.
+
+### Where you are asked
+
+1. **In the terminal**, while `azukari tui` is open: what the commands of that same terminal ask
+   for. With `--answer-all`, or on a machine without a graphical screen, what every command asks
+   for.
+2. **In an application** that shows the questions itself, for the commands it starts; see
+   [For applications](#for-applications).
+3. **In a window** otherwise: Kirigami on Plasma (`qml6`, Kirigami, layer-shell-qt), GTK 4 on
+   GNOME (`gjs`), and a `pinentry` with a window for the password. On other desktops, whichever is
+   installed.
+
+## The safe
+
+Each project has a safe of its own, and one more is shared by all of them:
 
 ```text
-azukari [--allow-plain-session] [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
-azukari [--allow-plain-session] --headers NAME=VALUE...
-azukari check [--json] [--allow-plain-session] [--env NAME]... [FILE]...
-azukari get [--allow-plain-session] REF
-azukari import [--apply] [--allow-plain-session] [--env NAME]... FILE
+~/.local/share/azukari/
+  agents.kdbx          opened by your password; holds only the keys of the others
+  compartments/*.kdbx  one per project, and the shared one
+```
+
+**The password opens only what is in use**: the project the command runs in, the shared safe,
+and the ones a request names. The rest stays encrypted, even in memory. An open one closes after
+8 hours, when the screen locks, when the machine sleeps, or with `azukari lock`, which also
+revokes every approval.
+
+- **KeePassXC**: open `agents.kdbx` and it opens the others too, each in a tab. Change what you
+  like; azukari sees it the next time it opens the safe.
+- **Which project**: the git repository the folder is in, or the folder itself. `--project DIR`
+  and `--shared` choose another.
+- **Copy the whole folder** to back it up. Without it or its password the keys are gone; nobody
+  can recover them.
+- The first secret of a new project asks for the password again: the new safe's key has to go
+  under it.
+
+## Commands
+
+```text
+azukari [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
+azukari --headers NAME=VALUE...
+azukari get REF
+azukari check [--json] [--env NAME]... [FILE]...
+azukari tui [--answer-all]
 azukari init | open | lock | status [--json]
-azukari add [--policy POLICY] [--replace | --stdin] REF
+azukari list [--all] [--json]
+azukari add [PLACE] [FIELD]... [--stdin] [--json] [--code-only] VARIABLE
+azukari edit [PLACE] [FIELD]... [--new-value] REF
+azukari rm REF
+azukari import [--apply] [PLACE] [--env NAME]... [--code-only] FILE
+azukari attach
 ```
 
-- **References**: `secret://SERVICE/ACCOUNT`. The service uses `[A-Za-z0-9._-]`, the
-  account the same plus `@`; anything else as `%XX`. A named variable must hold exactly
-  one reference; each name may be given once.
-- **Exactly one item** must carry the attributes. Two are ambiguous — a stale copy beside
-  a rotated key — and fail; remove the duplicate.
-- **`--fd NAME`** is for a server that reads a key file: NAME's value goes into a sealed
-  memfd (binary values, NUL bytes included) and NAME becomes `/proc/self/fd/N`
-  (`sh -c 'server --key-file "$NAME"'`).
-- **`--headers`** prints what Claude Code's `headersHelper` expects; references may sit
-  inside a value: `"headersHelper": "azukari --headers 'Authorization=Bearer secret://github/pat'"`.
-- **`check`** reports each reference as `ok`, `not_found`, `locked`, `ambiguous`,
-  `unavailable`, `timeout`, `encryption_refused`, `malformed`, `not_set`…, without ever
-  reading a value: the FILEs' references (by line), else the `--env` names (what an exec
-  would resolve), else every reference in the environment. Exit 0 only when all are `ok`.
-  A reference found nowhere while a collection is locked is `locked`, not `not_found`:
-  oo7-daemon's locked collection hides its items from a search, so unlock first.
-  References are shown as `secret://SERVICE/<sha256:…>`, never with the account.
-- **`get REF`** writes one value to a pipe, exactly as stored, for a program that takes a
-  key from another command: `GH_TOKEN=$(azukari get secret://github/pat) gh …`. It refuses a
-  terminal, where the key would stay on screen, and a file, where it would be plain text
-  again. Prefer `--env`: with `get`, the shell holds the key too.
-- **`import FILE`** moves the keys a file holds in plain text to the safe, or to the
-  keyring if there is no safe, and leaves references. See [below](#moving-keys-out-of-a-file).
-- **`--allow-plain-session`** accepts a Secret Service that refuses the encrypted (DH)
-  session. Without it such a provider fails with `encryption_refused`: a plain session
-  carries the value across the bus in clear. KWallet's ksecretd, GNOME Keyring and
-  `secret-tool` use the encrypted one.
-- `secret-tool store` stores exactly the bytes it reads: use `printf %s`, not `echo`, or
-  the newline becomes part of the key.
-- A program named like one of azukari's own words (`check`, `get`, `import`, `init`, `open`,
-  `lock`, `status`, `add`, `agent`) runs as `azukari -- open`.
+`azukari --help` explains each. What it does not say:
 
-| Variable | Meaning | Default |
-|---|---|---|
-| `AZUKARI_TIMEOUT` | seconds allowed for each lookup and each D-Bus call (0 < t ≤ 300); waiting for the operator's answer does not count | `5` |
-| `AZUKARI_LOG` | `off`, `error`, `warn`, `info`, `debug` — JSON lines on stderr | `error` |
+- **`--fd NAME`** is for a server that reads a key file: the value goes into a sealed memory file
+  and NAME becomes its path (`sh -c 'server --key-file "$NAME"'`).
+- **`--headers`** prints what Claude Code's `headersHelper` expects:
+  `"headersHelper": "azukari --headers 'Authorization=Bearer [azukari:GH_TOKEN:g1thvb00]'"`. It
+  writes to a pipe only, as `get` does.
+- **`get`** writes to a pipe only, `GH_TOKEN=$(azukari get '[azukari:g1thvb00]') gh …`. It refuses
+  a terminal, where the key would stay on screen, and a file. Prefer `--env`: with `get` the shell
+  holds the key too.
+- **`check`** never opens the safe and never asks. While it is closed, the answer is `safe_closed`.
+- **`edit`, `rm`** show what will change and wait for a yes.
+- **Fields** help you recognise a key later (`--name`, `--service`, `--site`, `--note`) or limit it:
+  `--expires 2027-01-31` stops azukari from releasing it after that day, `--hosts A,B` says where it
+  may be sent.
+- In a shell, YAML and TOML, a reference needs quotes: brackets mean something there.
+- A program named like one of azukari's words runs as `azukari -- open`.
 
-Exit codes: **2** usage or resolution error, **126** command not executable or exec failed
-(the log says why: `not_executable`, `too_big`, `out_of_memory`, …), **127** command not
-found, otherwise the command's own status.
+`AZUKARI_LOG` is `off`, `error` (default), `warn`, `info` or `debug`: JSON lines on stderr. The
+background process writes what it did, never a value, to `~/.local/state/azukari/agent.log`.
 
-## Asking first
-
-A keyring that is open gives any program of yours any key, without a word. With a safe of
-its own, azukari asks first, in **one window for everything requested together**:
-
-```sh
-azukari init                                  # choose the safe's password
-azukari add secret://figma/api-key            # type the key in a window
-azukari add --policy each secret://github/pat # ask every single time for this one
-```
-
-The configuration files stay as they are. When a server starts, a background process
-(`azukari agent`, started by itself) opens the safe with your password and shows who asks:
-the application, the folder, and for each key the exact command that would receive it.
-You tick what to release and for how long. A server left unticked does not start; its log
-says `denied`.
-
-| Policy | azukari asks |
-|---|---|
-| `session` (default) | once per session, folder and command; the approval lasts up to 8 hours |
-| `project` | once per folder and command, then never again while the safe is open; for keys of little value |
-| `each` | every time |
-| `each+password` | every time, and for the safe's password too |
-
-- **An approval is tied to** the key, the session (the application or the terminal that
-  asks), the folder, the program's file and the interpreter that runs it, its command line,
-  and the variables that can lead it to other code (`PATH`, `HOME`, `NODE_OPTIONS`,
-  `npm_config_*`…). Change one and azukari asks again.
-- **`project` holds in every session**, so any program of yours can start that same command
-  again and read the key from it. `azukari get` and `--headers` cannot use it: they give the
-  value to whoever started azukari, so there it means `session`.
-- **A package without an exact version** (`npx -y some-mcp`) starts unticked: approving it
-  would also approve whatever is published tomorrow. Write `some-mcp@1.4.2`.
-- **A window you did not expect is the alarm.** Deny it, and look at what asked.
-- **`azukari status`** lists what is approved now; **`azukari lock`** closes the safe and
-  revokes it all. Locking the screen or suspending closes the safe but keeps the approvals
-  given for a time; the safe also closes after 8 hours.
-- **The safe is a KeePass file** (`~/.local/share/azukari/agents.kdbx`), which KeePassXC and
-  other programs open: group = service, title = account, and the field `azukari.policy`.
-  Back it up yourself: without the file or its password, the keys are gone.
-- **The keyring still works.** A key the safe does not have comes from the keyring, unasked,
-  so remove from the keyring what you moved. `import` and `add` write to the safe.
-- **If you answer late**, the server may have given up (Claude Code waits 30 seconds, Zeo 60).
-  The approval counts: reconnect the server and it starts without another window.
-- **Without a screen azukari refuses**: it never asks on the terminal and never waits. A
-  "no" also holds for 30 seconds, so a server that retries does not reopen the window.
-
-The windows need Qt's `qml6` with Kirigami and layer-shell-qt (KDE Plasma has them), and a
-`pinentry` with a window. They read none of your folders, so no file there can change what
-they show or answer; that is also why they do not follow your colours. The agent writes what it did, never a value, to
-`~/.local/state/azukari/agent.log`. To stop using the safe, move its file away.
+Exit codes: **2** usage or resolution error, **126** command not executable or exec failed,
+**127** command not found, otherwise the command's own status.
 
 ## Moving keys out of a file
 
-`azukari import FILE` reads two kinds of file:
+`azukari import FILE` reads JSON with `mcpServers` (a project's `.mcp.json`, Claude Code's
+`~/.claude.json`), `NAME=value` lines (a `.env`), and the `secret://` references of azukari 0.3 in
+any text file.
 
-- **JSON with `mcpServers`**: a project's `.mcp.json`, or Claude Code's `~/.claude.json`
-  (its own servers and each project's). A key in a server's `env` becomes
-  `secret://zeo-mcp/SERVER.VARIABLE`, the name Zeo's Secrets page uses, and the server
-  starts through azukari from then on.
-- **`NAME=value` lines**: a `.env`, or a program's `secrets`. The reference is
-  `secret://FOLDER/NAME`. The program that reads the file now sees the reference, so start
-  it with `azukari --env NAME -- program`, or have it call `azukari get`.
+- Which variables are keys is a guess from their name and value; the run without `--apply` shows
+  them. `--env NAME` (repeatable) moves exactly the ones you name.
+- With `--apply` each key is stored **and read back** before the file changes, and only those places
+  change. If anything fails the file stays as it was, and a second run takes up from there.
+- **No copy of the old file is kept**, because it would hold the keys. Copies that already exist
+  (backups, git history) still do: replace those keys at their service.
+- **Close Claude Code before importing `~/.claude.json`**: it saves that file while it runs.
+- A program that reads a `.env` by itself now sees the reference: start it with
+  `azukari --env NAME -- program`.
+- Keys in HTTP headers and in arguments are listed, not moved.
 
-Which variables count as keys is a guess from their name and value; the first run, without
-`--apply`, shows them. `--env NAME` (repeatable) moves exactly the variables you name instead.
+**Coming from 0.3**: its references no longer work, and azukari no longer reads a keyring. Run
+`import` on each file that has one. For that step only, it reads the old value from the keyring
+with `secret-tool`, and removes nothing from there.
 
-With `--apply`, each key is stored **and read back** before the file changes, and only those
-places change: nothing is reformatted. If anything fails, or the file was saved by another
-program meanwhile, it stays as it was, and a second run picks up from there. A stored item is
-never overwritten: another value under the same name sends the new one to `NAME-2`.
+## For applications
 
-Know before you run it:
+An application can show azukari's questions in its own interface. It starts `azukari attach`
+itself, as a direct child, and keeps it running. azukari asks the operator, in a window of its
+own, for the safe's password; from then on it is JSON lines:
 
-- **No copy of the old file is kept**, because it would hold the keys. Copies that already
-  exist (backups, git history, snapshots) still do: replace those keys at their service.
-- **Close Claude Code before importing `~/.claude.json`.** It saves that file while it runs
-  and could put a key back. Running `import` again shows whether it did.
-- **The wallet or the safe must be open when a server starts**, or somebody must be there to
-  open the safe. Inside a sandbox that keeps the session bus and the agent's socket out, a
-  server that starts through azukari does not start.
-- Keys in HTTP headers and in arguments are listed, not moved: `--headers` covers the first,
-  and an argument is readable by every user of the machine.
+```text
+stdout  {"attached":true}
+stdout  {"ask":{"n":1,"seconds":120,"question":{"release":{"program":"zeo","folder":"/work","items":[…]}}}}
+stdin   {"answer":{"n":1,"answer":{"release":{"items":[0],"lasts":"session"}}}}
+stdout  {"over":{"n":2}}
+```
+
+- `items` in the answer are positions; none of them is a no. `lasts` is `once`, `session` or `hour`.
+- A question may also be `{"change":{"title":…,"lines":[…],"action":…}}`, answered with
+  `{"change":true}`.
+- `over` means that nobody waits for that answer any more.
+- The application gets the questions of **its own session** only, and never the password: that is
+  always asked in azukari's window. When it closes, windows are used again.
 
 ## Security model
 
-**Protects** a secret at rest in configuration files (so in commits, backups, screenshots,
-and an agent reading the file), in argv (a reference in the command's arguments is refused
-rather than substituted), and in logs (never a value, its length, a prefix, the account,
-or the text of an argument). The value reaches the child only through its environment or a
-sealed memfd, and only for the variables the configuration names. It is read over an
-encrypted Secret Service session. While azukari holds it, the process is not dumpable: no
-core dump can write it to disk, and no same-uid process can read its memory; `execve`
-gives the server its normal dumpability back. azukari's own copies are `zeroize`d.
+**Protects** a key at rest in configuration files, in arguments (a reference there is refused,
+because every user can read them), in logs, and from a program that quietly asks for it: that one
+gets a question on your screen. azukari takes who is asking from the kernel, never from the
+request, and serves only itself. Before a password or a key is in its memory, it makes itself
+unreadable to your other programs. Questions carry names, never a value.
 
-**Does not protect** against a process running as the same user: it can ask an unlocked
-Secret Service for the item directly, or read `/proc/<pid>/environ` of the server. That
-limit is the store's, not the launcher's; a sandbox that keeps the session bus out closes it.
-**KeePassXC's confirmation of each access does not work with azukari yet**: by its source
-code, KeePassXC shows an item nobody approved as locked and asks only when a client requests
-the unlock, which azukari never does, so the launch fails with `locked`. azukari never unlocks or
-prompts: a locked item is an error, and so is an empty value (KWallet returns one for an
-item of a locked wallet), so a launch never waits on a dialog nobody sees and never starts
-with an empty key.
+**Does not stop code that already runs as you and is after the keys.** It can read the environment
+of a server that is running, start again a command you approved, change its files, move your mouse,
+or imitate the password window. A sandbox stops that, with azukari outside and the untrusted
+program inside. An approved server can also misuse its key: give keys the least permission they
+need, and use `--hosts` with a kekkai jail, where the program never sees the real value.
 
-**With a safe**, a program that quietly asks for a key gets a window on your screen instead
-of the key. The agent believes nothing the request says: it takes the process from the kernel,
-serves only the azukari program itself, and reads the command and folder from `/proc`. The
-approval window is given names, never a value, and remembered approvals are kept inside the
-safe, where another program cannot add one.
+An application you attached answers for the commands it starts: attach only one you would trust
+with those keys.
 
-**A safe does not stop code that already runs as you and is after the keys.** It can read the
-environment of a server that is running, start again a command you approved, change its files,
-act inside a session you approved, move your mouse, or imitate the password window or the
-agent itself. It cannot be stopped from azukari's
-side; a sandbox can (azukari outside, the untrusted program inside). An approved server can
-also misuse its key: give keys the least permission they need.
-
-A value is never written in plain text to disk, and never put in argv. No network, no
-configuration file. azukari writes only the file given to `import --apply`, the safe
-(encrypted), and the agent's log and socket.
+No network. azukari writes only its own folder, the log and the file you give to `import --apply`.
 
 ## Dependencies
 
 | Crate | Why the standard library is not enough |
 |---|---|
-| `oo7` | the Secret Service client (D-Bus, the encrypted session); the crate Zed uses, packaged in bentoo as `app-crypt/oo7` |
-| `tokio` | oo7's async runtime, current-thread only; `time` for the timeout, `sync` for connecting lazily |
+| `keepass` | reads and writes the safe. Its writer is young, so every save is read back and compared before it replaces the file |
+| `rust-argon2`, `chrono` | a constant and a date type that `keepass` asks for; both already in its tree |
 | `zeroize` | wiping values after use |
-| `rustix` | `memfd_create` and file seals for `--fd`, `PR_SET_DUMPABLE`, the kind of file stdout is (`get`), the sender of each message to the agent (`SCM_CREDENTIALS`), without `unsafe` |
-| `keepass` | reads and writes the safe; nothing else in Rust writes the format. Its writer is young, so every save is read back and compared before it replaces the file |
-| `rust-argon2` | only the version constant `keepass` asks for; already in its graph |
-| `sha2` | the short account hash in logs and `check` (already in oo7's graph) |
-| `serde`, `serde_json` | the JSON of `--headers`, `check --json` and the logs; the files `import` reads |
+| `rustix` | sealed memory files, hiding the process, the sender of each message, the raw terminal; without `unsafe` |
+| `sha2` | noticing that a file or a command changed |
+| `serde`, `serde_json` | the messages, `--json`, the logs, and the files `import` reads |
 
-Arguments are parsed by hand: a dozen modes with few options each do not need a parser crate.
-Dev-only: `zbus` (the fake Secret Service in `tests/fake`) and oo7's `unstable` feature
-(its DH key exchange and AES, so the fake can speak the encrypted session); neither adds
-a crate, and the release build does not see the feature.
+Arguments, the terminal interface and D-Bus's three signals (read from `dbus-monitor`) are done by
+hand: what holds passwords is better small.
 
 ## Development
 
 ```sh
-make check        # fmt, clippy -D warnings (with and without test-support), tests,
-                  # release build, cargo audit, gitleaks
+make check        # fmt, clippy (with and without test-support), tests, release build,
+                  # cargo audit, gitleaks
 ```
 
+The tests never touch your safe, keyring or screen: each has a home of its own, an empty
+environment and a scripted operator. `azukari-memstore`, built only with the `test-support`
+feature, is the same program with that operator in place of the windows. `tests/interface.rs` runs
+`azukari tui` in a real terminal, which needs `python3`.
+
 `scripts/build-release.sh` makes the release archive, for x86-64-v1, in a Debian 12 container.
-
-The tests never touch a real session bus, wallet, safe or screen: every command they start gets an
-empty environment and a bus address of their own. `azukari-memstore` (built only with the
-`test-support` feature) is the real launcher wired to a fixed in-memory store, for the
-exec and leak tests, and `tests/agent.rs` runs the real agent with scripted answers in place
-of the windows; `tests/fake` runs a fake Secret Service on a private `dbus-daemon`
-with no service directories, for the oo7 path: the encrypted and the plain session,
-locked, ambiguous, empty and unsearchable cases.
-
-`tests/oo7_daemon_service.rs` proves the same path against the real `oo7-daemon`: each
-test starts a private `dbus-daemon` and the daemon with its `HOME` and `XDG_*` in a
-temporary directory, so its keyring is a throwaway one, seeds items through oo7's client
-API, and records the bus with `dbus-monitor --pcap` to show the session is DH and the
-value never crosses in clear. It runs on the lab image, which has `oo7-daemon`; where the
-daemon is not on `PATH` each test prints `SKIPPED … NOT covered` and passes, and
-`AZUKARI_REQUIRE_OO7_DAEMON=1` turns that into a failure.
 
 ## License
 

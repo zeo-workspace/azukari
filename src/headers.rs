@@ -1,16 +1,15 @@
 //! `--headers NAME=VALUE…`: the JSON object Claude Code's `headersHelper` expects on
-//! stdout (R7). References may sit anywhere inside a value (`Bearer secret://gh/pat`),
+//! stdout (R7). References may sit anywhere inside a value (`Bearer [azukari:PAT:…]`),
 //! because a header is not an environment variable: this is the one mode whose output
 //! is the value, and stdout is the delivery.
 
 use crate::log::{Level, Logger};
 use crate::reference::{self, RefError, Reference};
-use crate::resolve::{Reason, elapsed_ms, lookup};
+use crate::resolve::{Reason, lookup};
 use crate::store::{SecretStore, SecretValue};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// Why no header object was printed. Names a header or an argument index, never a value.
@@ -66,7 +65,9 @@ impl HeaderFailure {
                 name,
                 reference,
                 reason,
-            } => json!({"header": name, "ref": reference.redacted(), "reason": reason.code()}),
+            } => {
+                json!({"header": name, "ref": reference.short(), "reason": reason.code(), "detail": reason.detail()})
+            }
             Self::BadValue { name } => json!({
                 "header": name,
                 "reason": "a header value must be text without control characters",
@@ -76,13 +77,12 @@ impl HeaderFailure {
     }
 }
 
-pub async fn render<S: SecretStore>(
+pub fn render<S: SecretStore>(
     specs: &[OsString],
     store: &S,
-    timeout: Duration,
     logger: &Logger,
 ) -> Result<Zeroizing<Vec<u8>>, HeaderFailure> {
-    let result = render_inner(specs, store, timeout, logger).await;
+    let result = render_inner(specs, store, logger);
     if let Err(failure) = &result {
         failure.log(logger);
     }
@@ -95,40 +95,39 @@ struct Spec<'a> {
     references: Vec<(std::ops::Range<usize>, Reference)>,
 }
 
-async fn render_inner<S: SecretStore>(
+fn render_inner<S: SecretStore>(
     specs: &[OsString],
     store: &S,
-    timeout: Duration,
     logger: &Logger,
 ) -> Result<Zeroizing<Vec<u8>>, HeaderFailure> {
     let parsed = parse_specs(specs)?;
 
-    let wanted: Vec<Reference> = parsed
-        .iter()
-        .flat_map(|spec| spec.references.iter().map(|(_, r)| r.clone()))
-        .collect();
-    store.prepare(&wanted).await;
-    let mut values: BTreeMap<Reference, SecretValue> = BTreeMap::new();
+    let mut wanted: Vec<(&str, Reference)> = Vec::new();
     for spec in &parsed {
         for (_, reference) in &spec.references {
-            if values.contains_key(reference) {
-                continue;
+            if !wanted.iter().any(|(_, known)| known == reference) {
+                wanted.push((spec.name, reference.clone()));
             }
-            let started = Instant::now();
-            let result = lookup(store, reference, timeout).await;
-            logger.log(
-                Level::Info,
-                "resolve",
-                json!({"ref": reference.redacted(), "ok": result.is_ok(), "ms": elapsed_ms(started)}),
-            );
-            let value = result.map_err(|reason| HeaderFailure::Unresolved {
-                name: spec.name.to_owned(),
-                reference: reference.clone(),
-                reason,
-            })?;
-            values.insert(reference.clone(), value);
         }
     }
+    let references: Vec<Reference> = wanted.iter().map(|(_, one)| one.clone()).collect();
+    let answers = if references.is_empty() {
+        Vec::new()
+    } else {
+        lookup(store, &references, logger)
+    };
+    let values: BTreeMap<Reference, SecretValue> = wanted
+        .into_iter()
+        .zip(answers)
+        .map(|((name, reference), answer)| match answer {
+            Ok(value) => Ok((reference, value)),
+            Err(reason) => Err(HeaderFailure::Unresolved {
+                name: name.to_owned(),
+                reference,
+                reason,
+            }),
+        })
+        .collect::<Result<_, _>>()?;
 
     // Sized up front: a JSON string escapes to at most six bytes per input byte, and a
     // buffer that never reallocates leaves no unwiped copy behind.

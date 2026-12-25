@@ -1,15 +1,12 @@
 //! Helpers shared by the unit tests.
 
-use crate::reference::{Reference, parse};
+use crate::reference::{Id, Reference, parse};
 use std::ffi::OsString;
 
-pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime.block_on(future),
-        Err(error) => panic!("runtime: {error}"),
+pub fn id(text: &str) -> Id {
+    match Id::parse(text) {
+        Some(id) => id,
+        None => panic!("{text} is not an id"),
     }
 }
 
@@ -73,9 +70,69 @@ pub fn peer(session: i32, command: &str) -> crate::agent::peer::Peer {
             handed: true,
             program: "/usr/bin/tool".into(),
             interpreter: None,
-            command: command.split(' ').map(str::to_owned).collect(),
+            identity: command.split(' ').map(str::to_owned).collect(),
             environment: String::new(),
             loaders: Vec::new(),
         },
+        command: command.split(' ').map(str::to_owned).collect(),
+        sends: Vec::new(),
+        seat: None,
+    }
+}
+
+/// A shell script that stands in for a window. `$WAS` is the PATH it was given.
+pub fn program(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    write_file(
+        &path,
+        &format!("#!/bin/sh\nWAS=$PATH PATH=/usr/bin:/bin\n{text}"),
+    );
+    if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)) {
+        panic!("{error}");
+    }
+    path
+}
+
+/// Damages text and bytes the way a broken disk, an interrupted write or a hostile file
+/// would. Seeded, so that a failure comes back on the next run.
+pub struct Damage(u64);
+
+impl Damage {
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    pub fn below(&mut self, limit: usize) -> usize {
+        // xorshift64
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % (limit.max(1) as u64)).unwrap_or(0)
+    }
+
+    /// `bytes` with one to four changes; `pieces` are what this format is sensitive to.
+    pub fn spoil(&mut self, bytes: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        for _ in 0..=self.below(4) {
+            let at = self.below(out.len());
+            let end = (at + 1 + self.below(24)).min(out.len());
+            match self.below(6) {
+                0 if at < out.len() => out[at] = u8::try_from(self.below(256)).unwrap_or(0),
+                1 if at < out.len() => out[at] ^= 1 << self.below(8),
+                2 => drop(out.drain(at..end)),
+                3 => {
+                    let copy = out[at..end].to_vec();
+                    let to = self.below(out.len());
+                    out.splice(to..to, copy);
+                }
+                4 => out.truncate(at),
+                _ => {
+                    let piece = pieces[self.below(pieces.len())];
+                    out.splice(at..at, piece.iter().copied());
+                }
+            }
+        }
+        out
     }
 }

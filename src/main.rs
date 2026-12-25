@@ -1,21 +1,11 @@
-//! azukari: resolve `secret://` references from its safe or the Secret Service, then exec.
+//! azukari: resolve `[azukari:VARIABLE:ID]` references from its safes, then exec.
 
 use azukari::agent::client::Paths;
 use azukari::agent::screen::Screen;
-use azukari::gated::GatedStore;
-use azukari::oo7_store::Oo7Store;
+use azukari::agent_store::AgentStore;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    azukari::app::main_with(
-        |settings: &azukari::cli::Settings| {
-            let keyring = Oo7Store::new(
-                settings.timeout,
-                settings.allow_plain_session,
-                settings.log_level,
-            );
-            GatedStore::new(keyring, Paths::from_env(|name| std::env::var_os(name)))
-        },
-        Screen,
-    )
+    let paths = Paths::from_env(|name| std::env::var_os(name));
+    azukari::app::main_with(&AgentStore::new(paths), Screen)
 }

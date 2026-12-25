@@ -5,7 +5,7 @@
 //! counting while the machine sleeps.
 
 use super::peer::{Peer, Process, Purpose};
-use crate::reference::Reference;
+use crate::reference::Id;
 use std::time::Duration;
 
 /// The longest a session's approval lasts, however long the session does.
@@ -22,12 +22,12 @@ pub type Now = Duration;
 struct Key {
     session: Process,
     purpose: Purpose,
-    reference: Reference,
+    id: Id,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Active {
-    pub reference: Reference,
+    pub id: Id,
     pub session_name: String,
     pub folder: String,
     pub command: String,
@@ -41,29 +41,29 @@ pub struct Grants {
 }
 
 impl Grants {
-    pub fn give(&mut self, peer: &Peer, reference: &Reference, lasts: Duration, now: Now) {
-        let key = key(peer, reference);
+    pub fn give(&mut self, peer: &Peer, id: &Id, lasts: Duration, now: Now) {
+        let key = key(peer, id);
         self.refused.retain(|(known, _)| *known != key);
         self.given.retain(|(known, _, _)| *known != key);
         self.given
             .push((key, peer.session_name.clone(), now + lasts));
     }
 
-    pub fn refuse(&mut self, peer: &Peer, reference: &Reference, now: Now) {
-        let key = key(peer, reference);
+    pub fn refuse(&mut self, peer: &Peer, id: &Id, now: Now) {
+        let key = key(peer, id);
         self.refused.retain(|(known, _)| *known != key);
         self.refused.push((key, now + COOLDOWN));
     }
 
-    pub fn allows(&self, peer: &Peer, reference: &Reference, now: Now) -> bool {
-        let key = key(peer, reference);
+    pub fn allows(&self, peer: &Peer, id: &Id, now: Now) -> bool {
+        let key = key(peer, id);
         self.given
             .iter()
             .any(|(known, _, until)| *known == key && now < *until)
     }
 
-    pub fn just_refused(&self, peer: &Peer, reference: &Reference, now: Now) -> bool {
-        let key = key(peer, reference);
+    pub fn just_refused(&self, peer: &Peer, id: &Id, now: Now) -> bool {
+        let key = key(peer, id);
         self.refused
             .iter()
             .any(|(known, until)| *known == key && now < *until)
@@ -81,21 +81,21 @@ impl Grants {
             .iter()
             .filter(|(_, _, until)| now < *until)
             .map(|(key, name, until)| Active {
-                reference: key.reference.clone(),
+                id: key.id.clone(),
                 session_name: name.clone(),
                 folder: key.purpose.folder.display().to_string(),
-                command: key.purpose.command.join(" "),
+                command: key.purpose.identity.join(" "),
                 left: until.saturating_sub(now),
             })
             .collect()
     }
 }
 
-fn key(peer: &Peer, reference: &Reference) -> Key {
+fn key(peer: &Peer, id: &Id) -> Key {
     Key {
         session: peer.session,
         purpose: peer.purpose.clone(),
-        reference: reference.clone(),
+        id: id.clone(),
     }
 }
 

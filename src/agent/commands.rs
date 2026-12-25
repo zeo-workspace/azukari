@@ -1,16 +1,18 @@
-//! `init`, `open`, `lock`, `status` and `add`: the operator's own commands.
+//! The operator's own commands: `init`, `open`, `lock`, `status`, `list`, `add`, `edit` and
+//! `rm`.
 
-use super::client::{CallError, Paths, call};
-use super::wire::{Call, Reply, WireStatus};
-use crate::check::escape;
+use super::client::{CallError, Connection, Paths, call, lock};
+use super::show;
+use super::wire::{Call, Reply, WireNew};
+use crate::cli::Where;
+use crate::get::parse_argument;
 use crate::log::{Level, Logger};
-use crate::reference;
-use crate::safe::Policy;
+use crate::reference::Reference;
+use crate::secret::{Changes, Details, Home};
 use serde_json::json;
 use std::ffi::OsString;
-use std::fmt::Write as _;
-use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
+use std::io::{Error, Read};
+use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 /// The longest value `add --stdin` takes.
@@ -22,203 +24,203 @@ pub enum Command {
     Open,
     Lock,
     Status { json: bool },
+    List { json: bool, all: bool },
     Add(Add),
+    Edit(Edit),
+    Remove(OsString),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Add {
-    pub reference: OsString,
-    pub policy: Option<Policy>,
-    pub replace: bool,
+    pub variable: String,
+    /// `None`: the project of the current folder.
+    pub home: Option<Where>,
+    pub fields: Changes,
     /// The value comes from stdin instead of the window.
     pub stdin: bool,
+    pub json: bool,
+    /// Print the reference without the variable.
+    pub code_only: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Edit {
+    pub reference: OsString,
+    pub home: Option<Where>,
+    pub changes: Changes,
+    pub new_value: bool,
+}
+
+/// Why something was not done: a word for programs, and a sentence.
+type Failure = (String, String);
+
+fn failure(reason: &str, detail: impl Into<String>) -> Failure {
+    (reason.to_owned(), detail.into())
 }
 
 /// The exit code, and what to print.
 pub fn run(command: &Command, paths: Option<&Paths>, logger: &Logger) -> (u8, String) {
-    let fail = |reason: &str, detail: &str| {
-        logger.log(
-            Level::Error,
-            "not_done",
-            json!({"reason": reason, "detail": detail}),
-        );
-        (2, String::new())
-    };
-    let Some(paths) = paths else {
-        return fail("no_place", "HOME and XDG_RUNTIME_DIR must be set");
-    };
-    let request = match command {
-        Command::Init => Call::Create,
-        Command::Open => Call::Open,
-        Command::Lock => Call::Lock,
-        Command::Status { .. } => Call::Status,
-        Command::Add(add) => match store_call(add) {
-            Ok(request) => request,
-            Err((reason, detail)) => return fail(reason, &detail),
-        },
-    };
-    let starts = !matches!(command, Command::Lock | Command::Status { .. });
-    match (command, call(paths, request, starts)) {
-        (Command::Status { json }, Ok(Reply::Status(status))) => {
-            (0, status_text(Some(&status), *json, paths))
+    match execute(command, paths, logger) {
+        Ok(text) => (0, text),
+        Err(Some((reason, detail))) => {
+            logger.log(
+                Level::Error,
+                "not_done",
+                json!({"reason": reason, "detail": detail}),
+            );
+            (2, String::new())
         }
-        (Command::Status { json }, Err(CallError::NotRunning)) => {
-            (0, status_text(None, *json, paths))
-        }
-        (Command::Lock, Err(CallError::NotRunning)) => (0, "Nothing was open.\n".to_owned()),
-        (_, Ok(Reply::Done(true))) => (0, done_text(command, paths)),
-        (_, Ok(Reply::Done(false))) => fail("cancelled", "the window was cancelled"),
-        (_, Ok(Reply::Refused { code, detail })) => fail(&code, &detail),
-        (_, Ok(_)) => fail("agent", "the agent answered another question"),
-        (_, Err(CallError::NotRunning)) => fail("agent", "the agent is not running"),
-        (_, Err(CallError::Io(error))) => fail("agent", &error.to_string()),
+        // Said already.
+        Err(None) => (2, String::new()),
     }
 }
 
-fn store_call(add: &Add) -> Result<Call, (&'static str, String)> {
-    // The argument is not echoed: it may be a key pasted by mistake.
-    let reference = reference::parse_bytes(add.reference.as_bytes())
-        .map_err(|error| ("malformed_reference", error.code().to_owned()))?;
-    let value = if add.stdin {
-        let mut text = Zeroizing::new(String::with_capacity(8192));
-        std::io::stdin()
-            .take(MAX_VALUE + 1)
-            .read_to_string(&mut text)
-            .map_err(|error| ("stdin", error.to_string()))?;
-        if text.len() as u64 > MAX_VALUE {
-            return Err(("stdin", "the value is longer than 512 KiB".to_owned()));
+fn execute(
+    command: &Command,
+    paths: Option<&Paths>,
+    logger: &Logger,
+) -> Result<String, Option<Failure>> {
+    let paths = paths.ok_or_else(|| failure("no_place", "HOME and XDG_RUNTIME_DIR must be set"))?;
+    // Without a safe there is nothing to ask an agent about, and nobody to ask a password.
+    let exists = paths.safe.symlink_metadata().is_ok();
+    if !exists
+        && !matches!(
+            command,
+            Command::Init | Command::Lock | Command::Status { .. }
+        )
+    {
+        return Err(Some(failure(
+            "no_safe",
+            "there is no safe yet; create one with azukari init",
+        )));
+    }
+    let reply = match command {
+        Command::Lock => lock(paths),
+        Command::Status { .. } => call(paths, &Call::Status, false),
+        Command::Init => call(paths, &Call::Create { password: None }, true),
+        Command::Open => call(paths, &Call::Open, true),
+        Command::List { .. } => call(paths, &Call::List, true),
+        Command::Add(add) => store(add, new_secret(add)?, paths),
+        Command::Edit(edit) => {
+            let request = Call::Edit {
+                id: parse_argument(&edit.reference, logger)
+                    .ok_or(None)?
+                    .id()
+                    .clone(),
+                changes: edit.changes.clone(),
+                home: edit.home.as_ref().map(home).transpose()?,
+                new_value: edit.new_value,
+            };
+            call(paths, &request, true)
         }
-        // `echo` and most files end in a line break that is not part of the key.
-        let end = text.strip_suffix('\n').unwrap_or(&text);
-        Some(end.strip_suffix('\r').unwrap_or(end).to_owned())
-    } else {
-        None
+        Command::Remove(reference) => {
+            let id = parse_argument(reference, logger).ok_or(None)?.id().clone();
+            call(paths, &Call::Remove { id }, true)
+        }
     };
-    Ok(Call::Store {
-        reference: reference.to_string(),
-        value,
-        policy: add.policy.map(|policy| policy.word().to_owned()),
-        replace: add.replace,
+    match (command, reply) {
+        (Command::Status { json }, Ok(Reply::Status(status))) => {
+            Ok(show::status(Some(&status), *json, paths))
+        }
+        (Command::Status { json }, Err(CallError::NotRunning)) => {
+            Ok(show::status(None, *json, paths))
+        }
+        (Command::List { json, all }, Ok(Reply::Listing { places, secrets })) => {
+            Ok(show::list(&places, &secrets, *json, *all))
+        }
+        (Command::Add(add), Ok(Reply::Stored(stored))) => match stored.as_slice() {
+            [(id, new)] => {
+                let reference = Reference::new(id.clone(), Some(&add.variable));
+                Ok(show::stored(&reference, *new, add.json, add.code_only))
+            }
+            _ => Err(Some(other_answer())),
+        },
+        (Command::Lock, Err(CallError::NotRunning)) => Ok("Nothing was open.\n".to_owned()),
+        (_, Ok(Reply::Done(true))) => Ok(show::done(command, paths)),
+        (_, reply) => Err(Some(match reply {
+            Ok(Reply::Done(_)) => failure("cancelled", "the window was cancelled"),
+            Ok(Reply::Refused { code, detail }) => failure(&code, detail),
+            Ok(_) => other_answer(),
+            Err(CallError::NotRunning) => failure("agent", "the agent is not running"),
+            Err(CallError::Io(error)) => failure("agent", error.to_string()),
+        })),
+    }
+}
+
+fn other_answer() -> Failure {
+    failure("agent", "the agent answered another question")
+}
+
+fn store(add: &Add, mut secret: WireNew, paths: &Paths) -> Result<Reply, CallError> {
+    let mut agent = Connection::new(paths, true)?;
+    // Only now: until the agent has seen who asks, others can read this process.
+    if add.stdin {
+        secret.value = Some(value_from_stdin()?);
+    }
+    agent.ask(&Call::Add {
+        secrets: vec![secret],
     })
 }
 
-fn done_text(command: &Command, paths: &Paths) -> String {
-    match command {
-        Command::Init => format!(
-            "The safe is at {}.\nKeep a copy of the file and its password: without either, the \
-             keys are gone.\n",
-            escape(&paths.safe.display().to_string())
-        ),
-        Command::Open => "The safe is open.\n".to_owned(),
-        Command::Lock => "The safe is closed and every approval is revoked.\n".to_owned(),
-        Command::Add(_) => "Stored.\n".to_owned(),
-        Command::Status { .. } => String::new(),
-    }
-}
-
-fn status_text(status: Option<&WireStatus>, json: bool, paths: &Paths) -> String {
-    let exists = paths.safe.symlink_metadata().is_ok();
-    if json {
-        let mut text = json!({
-            "safe": paths.safe.display().to_string(),
-            "exists": exists,
-            "running": status.is_some(),
-            "status": status,
-        })
-        .to_string();
-        text.push('\n');
-        return text;
-    }
-    let mut text = match (exists, status) {
-        (false, _) => {
-            "No safe. Keys come from the keyring; azukari init creates a safe.\n".to_owned()
-        }
-        (true, Some(status)) if status.open => format!(
-            "Open: {} secrets, closes in {}.\n",
-            status.secrets,
-            time(status.closes_in_s)
-        ),
-        (true, _) => "Closed. It opens when a key is needed, or with azukari open.\n".to_owned(),
+/// Without its value.
+fn new_secret(add: &Add) -> Result<WireNew, Failure> {
+    let mut details = Details::for_variable(&add.variable);
+    add.fields.apply(&mut details);
+    details
+        .check()
+        .map_err(|detail| failure("bad_field", detail))?;
+    let home = match &add.home {
+        Some(place) => home(place)?,
+        None => Home::Around(current_folder()?),
     };
-    let approvals = status
-        .map(|status| status.approvals.as_slice())
-        .unwrap_or_default();
-    if !approvals.is_empty() {
-        text.push_str("\nApproved now:\n");
-    }
-    for one in approvals {
-        // Writing to a String cannot fail.
-        let _ = writeln!(
-            text,
-            "  {}  {} left\n    {} in {}\n    {}",
-            one.reference,
-            time(one.left_s),
-            escape(&one.session),
-            escape(&one.folder),
-            escape(&one.command)
-        );
-    }
-    text
+    Ok(WireNew {
+        home,
+        details,
+        value: None,
+    })
 }
 
-fn time(seconds: u64) -> String {
-    let minutes = seconds.div_ceil(60);
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} min"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
+fn value_from_stdin() -> Result<Zeroizing<String>, Error> {
+    let mut text = Zeroizing::new(String::with_capacity(8192));
+    std::io::stdin()
+        .take(MAX_VALUE + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| Error::other(format!("the value on stdin: {error}")))?;
+    if text.len() as u64 > MAX_VALUE {
+        return Err(Error::other("the value is longer than 512 KiB"));
     }
+    // `echo` and most files end in a line break that is not part of the key.
+    let end = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(Zeroizing::new(
+        end.strip_suffix('\r').unwrap_or(end).to_owned(),
+    ))
+}
+
+/// The place the operator named. A project is known by its real folder, which is what the
+/// agent sees of whoever asks.
+pub fn home(place: &Where) -> Result<Home, Failure> {
+    match place {
+        Where::Shared => Ok(Home::Shared),
+        Where::Project(folder) => {
+            let real = folder
+                .canonicalize()
+                .map_err(|error| failure("project", format!("{}: {error}", folder.display())))?;
+            if real.is_dir() {
+                Ok(Home::Project(real))
+            } else {
+                Err(failure(
+                    "project",
+                    format!("{} is not a folder", folder.display()),
+                ))
+            }
+        }
+    }
+}
+
+fn current_folder() -> Result<PathBuf, Failure> {
+    std::env::current_dir().map_err(|error| failure("folder", error.to_string()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::wire::WireApproval;
-
-    #[test]
-    fn minutes_round_up_and_carry_into_the_hour() {
-        for (seconds, text) in [
-            (0, "0 min"),
-            (1, "1 min"),
-            (3_541, "1 h 0 min"),
-            (3_600, "1 h 0 min"),
-            (3_601, "1 h 1 min"),
-            (8 * 3600 - 5, "8 h 0 min"),
-        ] {
-            assert_eq!(time(seconds), text, "{seconds}");
-        }
-    }
-
-    #[test]
-    fn status_shows_what_can_be_released_without_asking() {
-        let paths = Paths {
-            safe: "/".into(),
-            socket: "/s".into(),
-            log: "/l".into(),
-        };
-        let status = WireStatus {
-            open: true,
-            secrets: 4,
-            closes_in_s: 3_700,
-            approvals: vec![WireApproval {
-                reference: "secret://svc/key".into(),
-                session: "zeo\u{1b}".into(),
-                folder: "/work".into(),
-                command: "npx server".into(),
-                left_s: 59,
-            }],
-        };
-        let text = status_text(Some(&status), false, &paths);
-        assert_eq!(
-            text,
-            "Open: 4 secrets, closes in 1 h 2 min.\n\nApproved now:\n  secret://svc/key  1 min left\n    \
-             zeo\\u{1b} in /work\n    npx server\n"
-        );
-        assert!(status_text(None, false, &paths).starts_with("Closed."));
-        let nowhere = Paths {
-            safe: "/no/such/file".into(),
-            ..paths
-        };
-        assert!(status_text(None, false, &nowhere).starts_with("No safe."));
-        assert!(status_text(None, true, &nowhere).contains("\"exists\":false"));
-    }
-}
+#[path = "commands_tests.rs"]
+mod tests;

@@ -2,21 +2,34 @@
 //! the original: nothing else in the file is reformatted, reordered or rewritten.
 
 use crate::reference::Reference;
+use crate::secret::Details;
 use crate::store::SecretValue;
 use std::ops::Range;
+use std::path::PathBuf;
 use zeroize::Zeroizing;
 
-/// A value to move.
+/// Where the value to keep is now.
+#[derive(Clone, Debug)]
+pub enum Origin {
+    /// In the file.
+    Text(SecretValue),
+    /// In the keyring, where azukari 0.3 looked for a `secret://` reference.
+    Keyring { service: String, account: String },
+}
+
+/// A place in the file that a reference is to take.
 #[derive(Debug)]
 pub struct Move {
-    /// Where it is, for people: `mcpServers.figma`, `line 3`.
+    /// Where it is, for people: `figma`, `line 3`.
     pub place: String,
-    pub variable: String,
-    /// The reference to store it under, unless another value already has that name.
-    pub wanted: Reference,
-    pub value: SecretValue,
+    pub details: Details,
+    /// The project the file itself names for it.
+    pub project: Option<PathBuf>,
+    pub origin: Origin,
     /// The text the reference replaces.
     pub range: Range<usize>,
+    /// Whether the reference goes in quotes of its own.
+    pub quoted: bool,
 }
 
 /// Looks like a key, and `import` cannot move it.
@@ -39,6 +52,8 @@ pub enum Kind {
     McpJson,
     /// `NAME=value` lines.
     EnvFile,
+    /// Anything else, read only for old references.
+    Text,
 }
 
 #[derive(Debug)]
@@ -60,9 +75,10 @@ impl Document {
         }
     }
 
-    /// The file's new text, with `references[i]` in the place of `moves[i]`. `None` when an
-    /// edit does not fit the text: a bug, refused rather than written.
-    pub fn render(&self, text: &str, references: &[Reference]) -> Option<Zeroizing<String>> {
+    /// The file's new text, with `references[i]` in the place of `moves[i]`, and the old
+    /// text where there is none. `None` when an edit does not fit the text: a bug, refused
+    /// rather than written.
+    pub fn render(&self, text: &str, references: &[Option<String>]) -> Option<Zeroizing<String>> {
         if references.len() != self.moves.len() {
             return None;
         }
@@ -72,12 +88,14 @@ impl Document {
             .map(|edit| (edit.range.clone(), edit.text.clone()))
             .collect();
         for (found, reference) in self.moves.iter().zip(references) {
-            // The canonical spelling needs no escaping in JSON nor quoting in a shell.
-            let reference = match self.kind {
-                Kind::McpJson => format!("\"{reference}\""),
-                Kind::EnvFile => reference.to_string(),
+            let Some(reference) = reference else { continue };
+            // A reference has nothing to escape in JSON, YAML or TOML.
+            let text = if found.quoted {
+                format!("\"{reference}\"")
+            } else {
+                reference.clone()
             };
-            edits.push((found.range.clone(), reference));
+            edits.push((found.range.clone(), text));
         }
         edits.sort_by_key(|(range, _)| (range.start, range.end));
         let grown: usize = edits.iter().map(|(_, new)| new.len()).sum();
@@ -93,16 +111,34 @@ impl Document {
     }
 }
 
-/// `text` as one component of a reference, spelled without escapes: what is outside the
-/// reference alphabet becomes `-`, as Zeo's Secrets page does.
-pub fn plain_component(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
+/// How a reference is written: with its variable, or the ID alone.
+pub fn spelled(reference: &Reference, code_only: bool) -> String {
+    if code_only {
+        reference.short()
+    } else {
+        reference.to_string()
+    }
+}
+
+/// `details` with names that came from a file made fit to keep.
+pub fn tidy(mut details: Details) -> Details {
+    for text in [&mut details.name, &mut details.service, &mut details.site] {
+        *text = one_line(text);
+    }
+    if details.check().is_err() {
+        // Only the name of a group azukari keeps for itself is left to object to.
+        details.service.clear();
+    }
+    details
+}
+
+fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.len() + c.len_utf8() > 200 {
+            break;
+        }
+        out.push(if c.is_control() { ' ' } else { c });
+    }
+    out.trim().to_owned()
 }

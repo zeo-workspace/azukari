@@ -3,13 +3,27 @@
 //! answer for a limited time. The command line talks to it over a socket.
 
 mod around;
+pub mod attach;
 pub mod broker;
+mod calls;
 pub mod client;
 pub mod commands;
+mod dialog;
 pub mod grants;
+mod jail;
+mod manage;
 pub mod peer;
+pub mod pinentry;
 pub mod screen;
+pub mod seat;
 pub mod server;
+mod show;
+#[cfg(test)]
+mod test_broker;
+mod unlock;
 pub mod unpinned;
+pub mod vault;
 pub mod watch;
+mod weigh;
+pub mod window;
 pub mod wire;

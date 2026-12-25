@@ -1,0 +1,184 @@
+//! What the operator is asked, whoever shows it: a window, a terminal or a program that
+//! stands in for them.
+
+use super::peer::{Peer, Process};
+use super::unpinned::unpinned;
+use crate::reference::Id;
+use crate::safe::ring::Place;
+use crate::secret::{Details, Policy};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use zeroize::Zeroizing;
+
+/// One row: a secret, and the command that wants it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Item {
+    pub id: Id,
+    /// What the operator called it.
+    pub title: String,
+    pub variable: String,
+    /// `cloudflare · example.com`.
+    pub about: String,
+    /// The compartment it is kept in.
+    pub place: String,
+    pub command: String,
+    pub policy: Policy,
+    /// Reasons to look twice. A row with one starts unticked.
+    pub warnings: Vec<String>,
+}
+
+impl Item {
+    pub fn new(peer: &Peer, id: &Id, details: &Details, place: &Place, policy: Policy) -> Self {
+        let purpose = &peer.purpose;
+        // The files that run, not the word that was typed.
+        let mut command: Vec<String> = purpose
+            .interpreter
+            .iter()
+            .chain([&purpose.program])
+            .map(|file| file.display().to_string())
+            .collect();
+        command.extend(peer.command.iter().skip(1).cloned());
+
+        let mut warnings = Vec::new();
+        if !place.covers(&purpose.folder) {
+            warnings.push(format!(
+                "It is kept for {}, and this command runs in another folder",
+                place.name
+            ));
+        }
+        let elsewhere = peer.unexpected_hosts(id, &details.hosts);
+        if !elsewhere.is_empty() {
+            warnings.push(format!(
+                "It would be sent to {}, which is not among its hosts ({})",
+                elsewhere.join(", "),
+                details.hosts.join(", ")
+            ));
+        }
+        if let Some(package) = unpinned(&peer.command) {
+            warnings.push(format!(
+                "{package} has no exact version: this would also approve whatever is \
+                 published next"
+            ));
+        }
+        if !purpose.loaders.is_empty() {
+            warnings.push(format!(
+                "{} can make this command run other code",
+                purpose.loaders.join(", ")
+            ));
+        }
+        Self {
+            id: id.clone(),
+            title: details.title().to_owned(),
+            variable: details.variable.clone(),
+            about: details.about(),
+            place: place.name.clone(),
+            command: command.join(" "),
+            policy,
+            warnings,
+        }
+    }
+
+    /// What will be remembered of the answer, when it is not simply the session.
+    pub fn note(&self) -> &'static str {
+        match self.policy {
+            Policy::Session => "",
+            Policy::Project => "Remembered for this folder and command",
+            Policy::Each => "Asked every time",
+            Policy::EachPassword => "Asked every time, with the password",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Question {
+    pub session: Process,
+    pub program: String,
+    pub folder: String,
+    pub items: Vec<Item>,
+}
+
+impl Question {
+    /// Whether how long it lasts is a choice: what is asked about every time does not last.
+    pub fn can_last(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item.policy, Policy::Session | Policy::Project))
+    }
+}
+
+/// A change to what is stored, before it is made.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Change {
+    pub session: Process,
+    /// The program that wants it.
+    pub program: String,
+    /// `Remove Cloudflare token?`
+    pub title: String,
+    pub lines: Vec<String>,
+    /// The word on the button.
+    pub action: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Once,
+    Session,
+    Hour,
+}
+
+impl Scope {
+    /// Anything but the two that last is the one that does not.
+    pub fn of(word: &str) -> Self {
+        match word {
+            "session" => Self::Session,
+            "hour" => Self::Hour,
+            _ => Self::Once,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Decision {
+    /// Positions in `Question::items`.
+    pub released: Vec<usize>,
+    pub scope: Scope,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordFor {
+    Create,
+    Open {
+        wrong: Option<u8>,
+        folder: Option<PathBuf>,
+        /// What it is for, as far as that is known before the safe is open.
+        names: Vec<String>,
+        /// The projects that get a safe of their own.
+        new_projects: Vec<PathBuf>,
+    },
+    /// Again, although the safe is open: `release X`.
+    Confirm {
+        what: String,
+    },
+    NewValue {
+        name: String,
+    },
+    /// To let this program answer, from then on, what its own commands ask for.
+    Attach {
+        program: String,
+    },
+}
+
+/// Asks the operator. `Ok(None)` is a no: cancelled, closed or not answered in time.
+/// `Err` means nobody could be asked.
+pub trait Prompter: Send + Sync {
+    /// `session` is of whoever made the password necessary.
+    fn password(
+        &self,
+        session: Process,
+        what: &PasswordFor,
+    ) -> Result<Option<Zeroizing<String>>, String>;
+    fn approve(&self, question: &Question) -> Result<Option<Decision>, String>;
+    fn confirm(&self, change: &Change) -> Result<bool, String>;
+}

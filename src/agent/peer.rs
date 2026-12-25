@@ -10,12 +10,16 @@
 //! is the jail (kekkai), not azukari.
 
 use super::around::{self, digest, find_program, interpreter, lookup, split_nul};
+use super::jail;
+use crate::cli::Mode;
+use crate::reference::Id;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// A process that cannot be confused with a later one under the same number.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Process {
     pub pid: i32,
     /// Clock ticks since boot, from `/proc/<pid>/stat`.
@@ -35,8 +39,8 @@ pub struct Purpose {
     pub program: PathBuf,
     /// What runs `program`, when it is a script.
     pub interpreter: Option<PathBuf>,
-    /// The command line that gets the value.
-    pub command: Vec<String>,
+    /// The command line that gets the value, without what changes from one run to the next.
+    pub identity: Vec<String>,
     /// Digest of the variables that can change which code runs.
     pub environment: String,
     /// The ones among them that do nothing else, by name.
@@ -50,6 +54,38 @@ pub struct Peer {
     pub session: Process,
     pub session_name: String,
     pub purpose: Purpose,
+    /// The whole command line, to show.
+    pub command: Vec<String>,
+    /// For a jail: which secrets it sends, and where.
+    pub sends: Vec<(Id, Vec<String>)>,
+    pub seat: Option<SeatKind>,
+}
+
+/// An azukari that stays to answer questions. Its command line says so, and with it azukari
+/// never becomes another program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeatKind {
+    /// `azukari tui`.
+    Interface,
+    /// `azukari attach`, which speaks for the application that started it.
+    Application,
+}
+
+impl Peer {
+    /// The hosts this command would send the secret to, beyond the ones it is kept for. None
+    /// for a secret without hosts, and for a command that does not say.
+    pub fn unexpected_hosts(&self, id: &Id, expected: &[String]) -> Vec<String> {
+        if expected.is_empty() {
+            return Vec::new();
+        }
+        self.sends
+            .iter()
+            .filter(|(sent, _)| sent == id)
+            .flat_map(|(_, hosts)| hosts)
+            .filter(|host| !expected.contains(host))
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -124,7 +160,8 @@ pub fn identify(pid: i32, own: &OwnBinary) -> Result<Peer, PeerError> {
     let folder = std::fs::read_link(format!("/proc/{pid}/cwd")).map_err(|e| gone(&e))?;
     let line = arguments(pid)?;
     let path = lookup(&environ, "PATH");
-    let (handed, command, program) = if let Some(command) = handed_to(&line) {
+    let (own_command, stays) = role(&line);
+    let (handed, command, program) = if let Some(command) = own_command {
         let program = command
             .first()
             .map_or_else(PathBuf::new, |name| find_program(name, &folder, path));
@@ -163,11 +200,29 @@ pub fn identify(pid: i32, own: &OwnBinary) -> Result<Peer, PeerError> {
             handed,
             program,
             interpreter,
-            command: text,
+            identity: jail::identity(&text),
             environment: digest(&environ),
             loaders: around::loaders(&environ),
         },
+        // Only a jail azukari itself starts gets the value the way its options say.
+        sends: if handed {
+            jail::sends(&text, &environ)
+        } else {
+            Vec::new()
+        },
+        command: text,
+        seat: stays,
     })
+}
+
+/// The command this azukari becomes, if any, and whether it stays to answer questions.
+fn role(line: &[OsString]) -> (Option<Vec<OsString>>, Option<SeatKind>) {
+    match crate::cli::parse(line.iter().skip(1).cloned()) {
+        Ok(Mode::Exec { command, .. }) => (Some(command), None),
+        Ok(Mode::Tui { .. }) => (None, Some(SeatKind::Interface)),
+        Ok(Mode::Attach) => (None, Some(SeatKind::Application)),
+        _ => (None, None),
+    }
 }
 
 /// Whether it is the same process and keeps its memory from others, as azukari does before
@@ -178,6 +233,13 @@ pub fn is_hidden(process: Process) -> bool {
         && is_alive(process)
 }
 
+/// Whether the application a request comes from started azukari itself. What it runs could
+/// ask in its name, but cannot make itself its child.
+pub fn is_started_by_its_session(peer: &Peer) -> bool {
+    stat(peer.process.pid).is_ok_and(|stat| stat.parent == peer.session.pid)
+        && is_alive(peer.session)
+}
+
 pub fn is_alive(process: Process) -> bool {
     stat(process.pid).is_ok_and(|now| now.started == process.started)
 }
@@ -185,14 +247,6 @@ pub fn is_alive(process: Process) -> bool {
 #[cfg(test)]
 pub fn started_for_tests(pid: i32) -> u64 {
     stat(pid).map_or(0, |stat| stat.started)
-}
-
-/// The command azukari will replace itself with, or `None` when it prints the value.
-fn handed_to(line: &[OsString]) -> Option<Vec<OsString>> {
-    match crate::cli::parse(line.iter().skip(1).cloned()).ok()?.mode {
-        crate::cli::Mode::Exec { command, .. } => Some(command),
-        _ => None,
-    }
 }
 
 struct Stat {

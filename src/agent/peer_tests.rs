@@ -15,14 +15,24 @@ fn a_name_with_parentheses_does_not_shift_the_fields() {
 #[test]
 fn the_command_is_what_azukari_would_start() {
     let line = os(&["azukari", "--env", "KEY", "--", "npx", "server@1", "--env"]);
-    assert_eq!(handed_to(&line), Some(os(&["npx", "server@1", "--env"])));
+    let command = Some(os(&["npx", "server@1", "--env"]));
+    assert_eq!(role(&line), (command, None));
     for printing in [
-        os(&["azukari", "get", "secret://a/b"]),
-        os(&["azukari", "--headers", "A=secret://a/b"]),
+        os(&["azukari", "get", "[azukari:k7m2q9x4]"]),
+        os(&["azukari", "--headers", "A=[azukari:k7m2q9x4]"]),
         os(&["azukari", "--nonsense"]),
     ] {
-        assert_eq!(handed_to(&printing), None);
+        assert_eq!(role(&printing), (None, None));
     }
+    // What stays to answer never becomes a command.
+    for (line, kind) in [
+        (os(&["azukari", "tui"]), SeatKind::Interface),
+        (os(&["azukari", "tui", "--answer-all"]), SeatKind::Interface),
+        (os(&["azukari", "attach"]), SeatKind::Application),
+    ] {
+        assert_eq!(role(&line), (None, Some(kind)));
+    }
+    assert_eq!(role(&os(&["azukari", "tui", "--", "sh"])), (None, None));
 }
 
 #[test]
@@ -34,6 +44,10 @@ fn another_program_is_not_served() {
         .spawn()
         .unwrap();
     let pid = i32::try_from(other.id()).unwrap();
+    // For a moment after `spawn` returns the kernel still names the program before it.
+    while own.is_also(pid) {
+        std::thread::yield_now();
+    }
     let answer = identify(pid, &own);
     other.kill().unwrap();
     other.wait().unwrap();

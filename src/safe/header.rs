@@ -2,14 +2,15 @@
 //! derivation, and with what cost.
 //!
 //! Checked here, before the `keepass` crate sees the file, for two reasons. The crate
-//! panics on parameters Argon2 refuses (measured 2026-12-21: 2 of 1,762 damaged copies),
-//! and a release build aborts on a panic. And a file asking for 100 GiB of memory would be
+//! panics on a compression field that is too short (measured 2026-12-24, 0.18.9), and a
+//! release build aborts on a panic. And a file asking for 100 GiB of memory would be
 //! believed: nothing authenticates these numbers until the key they produce exists.
 
 use super::SafeError;
 
 const MAGIC: [u8; 8] = [0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5];
 const FIELD_END: u8 = 0;
+const FIELD_COMPRESSION: u8 = 3;
 const FIELD_KDF: u8 = 11;
 const FIELD_PUBLIC_DATA: u8 = 12;
 
@@ -49,6 +50,9 @@ pub fn check(data: &[u8]) -> Result<(), SafeError> {
             FIELD_KDF => {
                 check_kdf(content)?;
                 derivation = true;
+            }
+            FIELD_COMPRESSION if content.len() != 4 => {
+                return Err(SafeError::Damaged("a setting has the wrong size"));
             }
             FIELD_PUBLIC_DATA => dictionary(content, |_, _| Ok(()))?,
             _ => {}

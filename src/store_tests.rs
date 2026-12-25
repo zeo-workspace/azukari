@@ -1,115 +1,63 @@
 use super::*;
-use crate::test_util::{block_on, reference};
+use crate::test_util::reference;
+
+const FIGMA: &str = "[azukari:FIGMA_API_KEY:f1gma000]";
 
 #[test]
-fn in_memory_store_returns_a_stored_value() {
-    let store = InMemorySecretStore::new().with_value("figma", "api-key", b"v4lue");
-    let found = block_on(store.lookup(&reference("secret://figma/api-key")));
+fn answers_come_in_the_order_of_the_questions() {
+    let store = InMemorySecretStore::new()
+        .with_value(FIGMA, b"v4lue")
+        .with_error("[azukari:d0000000]", StoreError::Denied);
+    let asked = ["[azukari:d0000000]", FIGMA, "[azukari:zzzzzzzz]"].map(reference);
+    let answers = store.lookup(&asked);
+    assert!(matches!(answers[0], Err(StoreError::Denied)));
+    assert_eq!(&**answers[1].as_ref().unwrap().as_ref().unwrap(), b"v4lue");
+    assert!(matches!(answers[2], Ok(None)));
     assert_eq!(
-        found.map(|v| v.map(|v| v.to_vec())),
-        Ok(Some(b"v4lue".to_vec()))
+        store.probe(&asked),
+        [Err(StoreError::Denied), Ok(true), Ok(false)]
     );
+    assert_eq!((store.lookups(), store.probes()), (3, 3));
 }
 
 #[test]
-fn in_memory_store_returns_none_for_a_missing_item() {
-    let store = InMemorySecretStore::new().with_value("figma", "api-key", b"v");
-    let found = block_on(store.lookup(&reference("secret://figma/other")));
-    assert_eq!(found.map(|v| v.is_none()), Ok(true));
+fn a_value_is_never_printed() {
+    let value = SecretValue::new(b"fixture".to_vec());
+    assert_eq!(format!("{value:?}"), "<redacted>");
+    let store = InMemorySecretStore::new().with_value(FIGMA, b"fixture-value");
+    assert!(!format!("{store:?}").contains("fixture"));
 }
 
 #[test]
-fn in_memory_store_reports_a_locked_item() {
-    let store = InMemorySecretStore::new().with_locked("wallet", "locked");
-    let found = block_on(store.lookup(&reference("secret://wallet/locked")));
-    assert_eq!(found.map(|v| v.is_some()), Err(StoreError::Locked));
-}
-
-#[test]
-fn several_matching_items_are_ambiguous() {
-    // Operator, 2026-11-22: a stale copy beside the real item must not be picked silently.
-    let store = InMemorySecretStore::new().with_ambiguous("dup", "item", 2);
-    let found = block_on(store.lookup(&reference("secret://dup/item")));
-    assert_eq!(found.map(|v| v.is_some()), Err(StoreError::Ambiguous(2)));
+fn every_error_says_what_to_do_or_what_happened() {
+    for error in [
+        StoreError::NoSafe,
+        StoreError::Denied,
+        StoreError::SafeClosed,
+        StoreError::Unavailable("gone".into()),
+        StoreError::Failed("broken".into()),
+        StoreError::Ambiguous(2),
+    ] {
+        assert!(error.detail().is_some_and(|text| !text.is_empty()));
+    }
     assert_eq!(StoreError::Ambiguous(2).code(), "ambiguous");
 }
 
 #[test]
-fn an_unavailable_store_fails_every_lookup() {
-    let store = InMemorySecretStore::unavailable();
-    let found = block_on(store.lookup(&reference("secret://figma/api-key")));
-    assert!(matches!(found, Err(StoreError::Unavailable(_))));
-}
-
-#[test]
-fn a_hanging_item_never_completes() {
-    let store = InMemorySecretStore::new().with_hang("slow", "item");
-    let outcome = block_on(async {
-        tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            store.lookup(&reference("secret://slow/item")),
-        )
-        .await
-    });
-    assert!(outcome.is_err(), "the lookup should still be pending");
-}
-
-#[test]
-fn probe_reports_presence_without_reading_the_value() {
-    // check (R9) must never fetch a value: under KeePassXC every read raises a prompt.
-    let store = InMemorySecretStore::new()
-        .with_value("figma", "api-key", b"v")
-        .with_locked("wallet", "locked")
-        .with_ambiguous("dup", "item", 3);
+fn the_same_value_is_kept_once_and_an_old_reference_is_found() {
+    let old = "secret://figma/api-key";
+    let store = InMemorySecretStore::new().with_old(FIGMA, old, b"v");
+    let asked = [old, "secret://figma/other"].map(str::to_owned);
     assert_eq!(
-        block_on(store.probe(&reference("secret://figma/api-key"))),
-        Ok(true)
+        store.once_was(&asked, &[]),
+        Ok(vec![Some(reference(FIGMA)), None])
     );
-    assert_eq!(
-        block_on(store.probe(&reference("secret://figma/none"))),
-        Ok(false)
-    );
-    assert_eq!(
-        block_on(store.probe(&reference("secret://wallet/locked"))),
-        Err(StoreError::Locked)
-    );
-    assert_eq!(
-        block_on(store.probe(&reference("secret://dup/item"))),
-        Err(StoreError::Ambiguous(3))
-    );
-    assert_eq!(store.lookups(), 0, "a probe is not a lookup");
-    assert_eq!(store.probes(), 4);
-}
-
-#[test]
-fn lookups_are_counted() {
-    let store = InMemorySecretStore::new().with_value("a", "b", b"v");
-    assert_eq!(store.lookups(), 0);
-    let _ = block_on(store.lookup(&reference("secret://a/b")));
-    let _ = block_on(store.lookup(&reference("secret://a/missing")));
-    assert_eq!(store.lookups(), 2);
-}
-
-#[test]
-fn debug_output_never_shows_values() {
-    let store = InMemorySecretStore::new().with_value("figma", "api-key", b"hunter2-value");
-    let shown = format!("{store:?}");
-    assert!(shown.contains("figma"), "{shown}");
-    assert!(!shown.contains("hunter2-value"), "{shown}");
-}
-
-#[test]
-fn a_secret_value_debugs_as_redacted() {
-    // A newtype, so no future `{:?}` can print the bytes (review I1).
-    let value = SecretValue::new(b"hunter2-value".to_vec());
-    assert_eq!(format!("{value:?}"), "<redacted>");
-    assert_eq!(&value[..], b"hunter2-value");
-}
-
-#[test]
-fn store_error_codes_are_stable() {
-    assert_eq!(StoreError::Locked.code(), "locked");
-    assert_eq!(StoreError::Unavailable("x".into()).code(), "unavailable");
-    assert_eq!(StoreError::Failed("x".into()).code(), "store_error");
-    assert_eq!(StoreError::EncryptionRefused.code(), "encryption_refused");
+    let new = |value: &[u8]| NewSecret {
+        home: Home::Shared,
+        details: Details::for_variable("FIGMA_API_KEY"),
+        value: SecretValue::new(value.to_vec()),
+    };
+    let kept = store.keep(&[new(b"v"), new(b"w")]).unwrap();
+    assert_eq!(kept[0], reference(FIGMA));
+    assert_ne!(kept[1], reference(FIGMA));
 }

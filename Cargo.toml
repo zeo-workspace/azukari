@@ -1,59 +1,42 @@
 [package]
 name = "azukari"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-# oo7 0.7.3 declares 1.95; the desktop and the lab image run 1.100.
+# The desktop and the lab image run 1.100.
 rust-version = "1.95"
 license = "Apache-2.0"
-description = "Resolve secret:// references from the Secret Service into a command's environment, then exec it"
+description = "Keep secrets in KeePass files, write references in configuration files, and hand a value only to an approved command"
 repository = "https://github.com/zeo-workspace/azukari"
 readme = "README.md"
-keywords = ["secret-service", "keyring", "mcp", "exec", "secrets"]
+keywords = ["keepass", "secrets", "mcp", "exec", "vault"]
 categories = ["command-line-utilities", "authentication"]
 publish = false
 
 [features]
 # Builds `azukari-memstore`, the launcher wired to a fixed in-memory store, so the
-# integration and leak tests can exercise the real exec path without any D-Bus.
+# integration and leak tests can exercise the real exec path without a safe.
 # Never enabled by a release build.
 test-support = []
 
 [dependencies]
-# Secret Service client. Same crate as Zed's credential provider; bentoo packages
-# app-crypt/oo7-0.7.3, so these crates are already vendored there. Defaults are
-# spelled out: tokio as the runtime, the pure-Rust crypto for the encrypted session.
-oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
-# A current-thread runtime for oo7, `time` for the D-Bus timeout (R11), `sync` for
-# connecting lazily (no D-Bus at all when no reference needs it).
-tokio = { version = "1.54", default-features = false, features = ["rt", "time", "sync"] }
-zeroize = "1.9"
+# `serde`: passwords and values cross the socket without leaving a copy.
+zeroize = { version = "1.9", features = ["serde"] }
 # memfd_create + seals for `--fd` (R8), fd flags, and what kind of file stdout is (get).
 # For the agent: the sender's credentials on every message (`net`) and a clock that keeps
-# counting while the machine sleeps (`time`).
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "net", "process", "rand", "time"] }
+# counting while the machine sleeps (`time`). For the interface: a raw terminal (`termios`).
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "net", "process", "rand", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 # `raw_value`: import edits a file at the byte range of each value.
 serde_json = { version = "1", features = ["raw_value"] }
 
-# The agent's safe: a KeePass file (docs of the 2026-12-21 spike). `save_kdbx4` is the
-# crate's own "experimental" flag; safe/mod.rs rereads and compares every save.
+# The safes: KeePass files (docs of the 2026-12-21 spike). `save_kdbx4` is the crate's own
+# "experimental" flag; safe/file.rs rereads and compares every save.
 keepass = { version = "0.18.9", default-features = false, features = ["save_kdbx4"] }
 # Only for the version constant keepass takes in its key-derivation settings.
 argon2 = { package = "rust-argon2", version = "3" }
-
-[dev-dependencies]
-# The fake Secret Service in tests/fake speaks the encrypted session with oo7's own
-# key exchange and AES, which oo7 exposes only under `unstable`. Dev-only: the
-# release build does not see the feature (resolver 3).
-oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto", "unstable"] }
-# The fake Secret Service in tests/fake: the same zbus oo7 already links, with the
-# server half (`#[interface]`) and Tokio. `proxy` for the sentinel calls the bus
-# capture of tests/oo7_daemon makes (oo7 already enables it). No crate is added to the
-# lockfile.
-zbus = { version = "6", default-features = false, features = ["tokio", "service", "proxy"] }
-# The fake service's runtime thread.
-tokio = { version = "1.54", default-features = false, features = ["rt", "time", "sync"] }
+# The type keepass keeps an entry's expiry in; already in its tree.
+chrono = { version = "0.4", default-features = false }
 
 [[bin]]
 name = "azukari"

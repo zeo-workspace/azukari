@@ -1,261 +1,133 @@
 use super::*;
+use crate::test_util::{Damage, reference};
 
-fn ok(text: &str) -> Reference {
-    match parse(text) {
-        Ok(reference) => reference,
-        Err(error) => panic!("{text:?} should parse, got {error:?}"),
-    }
-}
-
-fn err(text: &str) -> RefError {
-    match parse(text) {
-        Ok(reference) => panic!("{text:?} should be rejected, parsed as {reference:?}"),
-        Err(error) => error,
-    }
+#[test]
+fn both_forms_name_the_same_secret() {
+    let long = reference("[azukari:CLOUDFLARE_API_TOKEN:k7m2q9x4]");
+    let short = reference("[azukari:k7m2q9x4]");
+    assert_eq!(long, short);
+    assert_eq!(long.variable(), Some("CLOUDFLARE_API_TOKEN"));
+    assert_eq!(long.to_string(), "[azukari:CLOUDFLARE_API_TOKEN:k7m2q9x4]");
+    assert_eq!(short.to_string(), "[azukari:k7m2q9x4]");
+    assert_eq!(long.short(), short.to_string());
 }
 
 #[test]
-fn parses_service_and_account() {
-    let reference = ok("secret://figma/api-key");
-    assert_eq!(reference.service(), "figma");
-    assert_eq!(reference.account(), "api-key");
-}
-
-#[test]
-fn keyring_is_not_a_scheme_of_ours() {
-    // Dropped (review H2/I): vaultexec uses keyring://, and every scheme we claim is one
-    // more chance that an unrelated inherited value looks like ours.
-    assert_eq!(
-        parse("keyring://figma/api-key"),
-        Err(RefError::NotAReference)
-    );
-}
-
-#[test]
-fn scheme_is_case_insensitive() {
-    // RFC 3986 §3.1: schemes compare case-insensitively. Treating SECRET:// as a
-    // literal would start a server with a reference for a key (R4).
-    assert_eq!(ok("SECRET://figma/api-key"), ok("secret://figma/api-key"));
-    assert_eq!(ok("Secret://figma/api-key"), ok("secret://figma/api-key"));
-}
-
-#[test]
-fn account_allows_at_sign_and_dots() {
-    let reference = ok("secret://github.com/me@example.org");
-    assert_eq!(reference.service(), "github.com");
-    assert_eq!(reference.account(), "me@example.org");
-}
-
-#[test]
-fn percent_escapes_are_decoded() {
-    let reference = ok("secret://my%20service/a%2Fb%40c");
-    assert_eq!(reference.service(), "my service");
-    assert_eq!(reference.account(), "a/b@c");
-}
-
-#[test]
-fn display_is_canonical_and_round_trips() {
-    let reference = ok("SECRET://my%20service/a%2fb");
-    assert_eq!(reference.to_string(), "secret://my%20service/a%2Fb");
-    assert_eq!(ok(&reference.to_string()), reference);
-}
-
-#[test]
-fn redacted_shows_the_service_and_a_hash_of_the_account() {
-    // A token pasted as the account is a valid reference too: logs carry only a short
-    // hash of it (review L5). sha256("api-key") starts with these eight hex digits.
-    let reference = ok("secret://figma/api-key");
-    let shown = reference.redacted();
-    assert_eq!(
-        shown,
-        format!("secret://figma/<sha256:{}>", &sha256_hex(b"api-key")[..8])
-    );
-    assert!(!shown.contains("api-key"));
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
-}
-
-#[test]
-fn new_validates_decoded_components() {
-    assert!(Reference::new("figma", "api-key").is_ok());
-    assert_eq!(Reference::new("", "a"), Err(RefError::EmptyService));
-    assert_eq!(Reference::new("s", ""), Err(RefError::EmptyAccount));
-    assert_eq!(Reference::new("s", "a\nb"), Err(RefError::ControlChar));
-}
-
-#[test]
-fn rejects_text_without_a_scheme() {
-    assert_eq!(err("figma/api-key"), RefError::NotAReference);
-    assert_eq!(err("https://figma/api-key"), RefError::NotAReference);
-    assert_eq!(err(""), RefError::NotAReference);
-}
-
-#[test]
-fn rejects_a_missing_account() {
-    assert_eq!(err("secret://figma"), RefError::MissingAccount);
-}
-
-#[test]
-fn rejects_empty_components() {
-    assert_eq!(err("secret:///api-key"), RefError::EmptyService);
-    assert_eq!(err("secret://figma/"), RefError::EmptyAccount);
-    assert_eq!(err("secret://"), RefError::MissingAccount);
-}
-
-#[test]
-fn rejects_extra_segments() {
-    assert_eq!(err("secret://figma/api/key"), RefError::ExtraSegment);
-}
-
-#[test]
-fn rejects_characters_outside_the_classes() {
-    for text in [
-        "secret://fig ma/api-key",
-        "secret://figma/api key",
-        "secret://figma/api-key?x=1",
-        "secret://figma/api-key#frag",
-        "secret://user:pw@figma/api-key",
-        "secret://figma@host/api-key",
-        "secret://figma/api-key ",
-        "secret://figma/ключ",
+fn what_is_refused_and_why() {
+    for (text, error) in [
+        ("", RefError::NotAReference),
+        ("figd_abc", RefError::NotAReference),
+        (" [azukari:k7m2q9x4]", RefError::NotAReference),
+        ("secret://figma/api-key", RefError::Old),
+        ("SECRET://figma/api-key", RefError::Old),
+        ("[azukari:k7m2q9x4", RefError::Unclosed),
+        ("[azukari:k7m2q9x4] ", RefError::Unclosed),
+        ("[azukari:]", RefError::BadId),
+        ("[azukari:K]", RefError::BadId),
+        ("[azukari:CLOUDFLARE_API_TOKEN]", RefError::BadId),
+        ("[azukari:K7M2Q9X4]", RefError::BadId),
+        // The letters left out of the alphabet.
+        ("[azukari:k7m2q9xo]", RefError::BadId),
+        ("[azukari::k7m2q9x4]", RefError::BadVariable),
+        ("[azukari:1A:k7m2q9x4]", RefError::BadVariable),
+        ("[azukari:A:B:k7m2q9x4]", RefError::BadVariable),
+        ("[azukari:A B:k7m2q9x4]", RefError::BadVariable),
     ] {
-        assert!(
-            matches!(err(text), RefError::InvalidChar { .. }),
-            "{text:?} should be an invalid character"
-        );
+        assert_eq!(parse(text), Err(error), "{text}");
     }
-}
-
-#[test]
-fn invalid_char_reports_its_offset() {
+    let long = format!("[azukari:{}:k7m2q9x4]", "A".repeat(300));
+    assert_eq!(parse(&long), Err(RefError::TooLong));
     assert_eq!(
-        err("secret://figma/api key"),
-        RefError::InvalidChar { offset: 18 }
+        parse_bytes(b"[azukari:\xff:k7m2q9x4]"),
+        Err(RefError::BadVariable)
     );
 }
 
 #[test]
-fn rejects_bad_percent_escapes() {
+fn ids_are_random_and_read_back() {
+    let ids: std::collections::BTreeSet<Id> = (0..500).map(|_| Id::random().unwrap()).collect();
+    assert_eq!(ids.len(), 500);
+    for id in &ids {
+        assert_eq!(Id::parse(id.as_str()).as_ref(), Some(id));
+    }
+    // Every character of the alphabet turns up: none is out of reach of the random bytes.
+    let used: std::collections::BTreeSet<char> =
+        ids.iter().flat_map(|id| id.as_str().chars()).collect();
+    assert_eq!(used.len(), ALPHABET.len());
+}
+
+#[test]
+fn a_label_that_is_no_variable_is_left_out() {
+    let id = Id::parse("k7m2q9x4").unwrap();
     assert_eq!(
-        err("secret://figma/a%G1"),
-        RefError::BadEscape { offset: 16 }
-    );
-    assert_eq!(
-        err("secret://figma/a%4"),
-        RefError::BadEscape { offset: 16 }
-    );
-    assert_eq!(err("secret://figma/a%"), RefError::BadEscape { offset: 16 });
-}
-
-#[test]
-fn rejects_decoded_bytes_that_are_not_utf8() {
-    assert_eq!(err("secret://figma/%FF"), RefError::NotUtf8);
-}
-
-#[test]
-fn rejects_decoded_control_characters() {
-    // D-Bus strings cannot carry NUL; a newline in an attribute is a mistake.
-    assert_eq!(err("secret://figma/a%00b"), RefError::ControlChar);
-    assert_eq!(err("secret://figma/a%0Ab"), RefError::ControlChar);
-}
-
-#[test]
-fn rejects_overlong_references() {
-    let long = format!("secret://figma/{}", "a".repeat(MAX_REFERENCE_LEN));
-    assert_eq!(err(&long), RefError::TooLong);
-}
-
-#[test]
-fn parse_bytes_rejects_raw_non_utf8() {
-    assert!(matches!(
-        parse_bytes(b"secret://figma/\xff"),
-        Err(RefError::InvalidChar { .. })
-    ));
-    assert_eq!(
-        parse_bytes(b"secret://figma/api-key"),
-        Ok(ok("secret://figma/api-key"))
+        Reference::new(id, Some("not a name")).to_string(),
+        "[azukari:k7m2q9x4]"
     );
 }
 
 #[test]
-fn scheme_len_detects_the_scheme() {
-    assert_eq!(scheme_len(b"secret://x/y"), Some(9));
-    assert_eq!(scheme_len(b"SECRET://x/y"), Some(9));
-    assert_eq!(scheme_len(b"keyring://x/y"), None);
-    assert_eq!(scheme_len(b"secret:/x/y"), None);
-    assert_eq!(scheme_len(b" secret://x/y"), None);
-}
-
-#[test]
-fn contains_scheme_finds_it_anywhere() {
-    assert!(contains_scheme(b"--figma-api-key=secret://figma/api-key"));
-    assert!(contains_scheme(b"Bearer SECRET://a/b"));
-    assert!(!contains_scheme(b"Bearer keyring://a/b"));
-    assert!(!contains_scheme(b"--figma-api-key=figd_literal"));
-    assert!(!contains_scheme(b"secret:/"));
-}
-
-#[test]
-fn scan_finds_references_inside_json() {
-    let text =
-        r#"{"env": {"A": "secret://figma/api-key", "B": "secret://gh/pat", "C": "keyring://x/y"}}"#;
-    let found = scan(text);
-    assert_eq!(found.len(), 2);
-    assert_eq!(&text[found[0].range.clone()], "secret://figma/api-key");
-    assert_eq!(found[0].parsed, Ok(ok("secret://figma/api-key")));
-    assert_eq!(&text[found[1].range.clone()], "secret://gh/pat");
-}
-
-#[test]
-fn scan_finds_a_reference_inside_a_header_value() {
-    let text = "Bearer secret://github/pat";
-    let found = scan(text);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].range, 7..text.len());
-    assert_eq!(found[0].parsed, Ok(ok("secret://github/pat")));
-}
-
-#[test]
-fn scan_reports_malformed_tokens() {
-    let found = scan("x secret://figma y");
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].parsed, Err(RefError::MissingAccount));
-}
-
-#[test]
-fn scan_of_plain_text_is_empty() {
+fn they_are_found_in_any_text() {
+    let text = "a: \"[azukari:K:k7m2q9x4]\", b=[azukari:k7m2q9x5];\nBearer [azukari:k7m2q9x6]";
+    let found: Vec<&str> = scan(text).iter().map(|e| &text[e.range.clone()]).collect();
     assert_eq!(
-        scan("no references here, https://example.org/x"),
-        Vec::<Embedded>::new()
+        found,
+        [
+            "[azukari:K:k7m2q9x4]",
+            "[azukari:k7m2q9x5]",
+            "[azukari:k7m2q9x6]"
+        ]
+    );
+    assert!(scan(text).iter().all(|e| e.parsed.is_ok()));
+}
+
+#[test]
+fn what_does_not_parse_is_reported_and_not_skipped() {
+    let text = "[azukari:k7m2q9x4 and [azukari:nope] and secret://a/b.";
+    let found: Vec<_> = scan(text)
+        .into_iter()
+        .map(|e| (&text[e.range], e.parsed.unwrap_err()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("[azukari:k7m2q9x4", RefError::Unclosed),
+            ("[azukari:nope]", RefError::BadId),
+            ("secret://a/b.", RefError::Old),
+        ]
     );
 }
 
 #[test]
-fn every_error_has_a_stable_code() {
-    let errors = [
-        RefError::NotAReference,
-        RefError::MissingAccount,
-        RefError::EmptyService,
-        RefError::EmptyAccount,
-        RefError::ExtraSegment,
-        RefError::InvalidChar { offset: 0 },
-        RefError::BadEscape { offset: 0 },
-        RefError::NotUtf8,
-        RefError::ControlChar,
-        RefError::TooLong,
+fn either_form_is_seen_inside_an_argument() {
+    assert!(contains_one(b"--key=[azukari:k7m2q9x4]"));
+    assert!(contains_one(b"--key=secret://a/b"));
+    assert!(!contains_one(b"--key=azukari"));
+    assert!(looks_like_one(b"[azukari:"));
+    assert!(!looks_like_one(b"x[azukari:"));
+}
+
+#[test]
+fn a_damaged_text_is_scanned_without_a_panic_and_ranges_stay_in_order() {
+    let sample = "a [azukari:GH_TOKEN:k7m2q9x4] ç secret://figma/api-key [azukari:k7m2q9x4]";
+    let pieces: [&[u8]; 6] = [
+        b"[azukari:",
+        b"[AZUKARI:",
+        b"secret://",
+        b"]",
+        b":",
+        "ç😀".as_bytes(),
     ];
-    let mut codes: Vec<&str> = errors.iter().map(RefError::code).collect();
-    assert!(codes.iter().all(|code| !code.is_empty()));
-    codes.sort_unstable();
-    codes.dedup();
-    assert_eq!(codes.len(), errors.len(), "codes must be distinct");
+    let mut damage = Damage::new(0x5ca9);
+    for _ in 0..20_000 {
+        let bytes = damage.spoil(sample.as_bytes(), &pieces);
+        let text = String::from_utf8_lossy(&bytes);
+        let mut last = 0;
+        for found in scan(&text) {
+            assert!(found.range.start >= last, "{text}");
+            last = found.range.end;
+            let part = text.get(found.range).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(parse(part), found.parsed, "{text}");
+        }
+        assert_eq!(contains_one(text.as_bytes()), !scan(&text).is_empty());
+    }
 }

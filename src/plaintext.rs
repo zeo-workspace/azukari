@@ -41,7 +41,7 @@ const MIN_LENGTH: usize = 8;
 /// A reference, or a variable the reader of the file expands (`$X`, `${X}`): safe already.
 pub fn is_indirect(value: &str) -> bool {
     let value = value.trim();
-    reference::contains_scheme(value.as_bytes()) || value.starts_with('$') || value.contains("${")
+    reference::contains_one(value.as_bytes()) || value.starts_with('$') || value.contains("${")
 }
 
 pub fn has_key_prefix(value: &str) -> bool {

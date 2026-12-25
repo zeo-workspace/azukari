@@ -1,20 +1,18 @@
 use super::*;
 use crate::log::{Level, Logger, MemorySink};
 use crate::store::InMemorySecretStore;
-use crate::test_util::{block_on, env, os, reference};
-use std::time::Duration;
+use crate::test_util::{env, os, reference};
 
 pub(super) const VALUE: &[u8] = b"fixture-value-for-resolve-tests";
 
 pub(super) fn store() -> InMemorySecretStore {
     InMemorySecretStore::new()
-        .with_value("figma", "api-key", VALUE)
-        .with_value("github", "pat", b"fixture-github")
-        .with_value("nul", "value", b"a\0b")
-        .with_locked("wallet", "locked")
-        .with_hang("slow", "item")
-        .with_ambiguous("dup", "item", 2)
-        .with_value("empty", "value", b"")
+        .with_value("[azukari:FIGMA_API_KEY:f1gma000]", VALUE)
+        .with_value("[azukari:GH_TOKEN:g1thvb00]", b"fixture-github")
+        .with_value("[azukari:nv110000]", b"a\0b")
+        .with_error("[azukari:c10sed00]", StoreError::SafeClosed)
+        .with_error("[azukari:d0p00000]", StoreError::Ambiguous(2))
+        .with_value("[azukari:empty000]", b"")
 }
 
 pub(super) struct Case<'a> {
@@ -41,15 +39,14 @@ pub(super) fn plan(
 ) -> (Result<ExecPlan, Failure>, String) {
     let sink = MemorySink::default();
     let logger = Logger::new(Level::Debug, Box::new(sink.clone()));
-    let result = block_on(plan_exec(
+    let result = plan_exec(
         os(case.command),
         &os(case.names),
         &os(case.fds),
         env(case.vars),
         store,
-        Duration::from_millis(200),
         &logger,
-    ));
+    );
     (result, sink.contents())
 }
 
@@ -79,7 +76,7 @@ fn a_named_reference_is_replaced_by_its_value() {
             command: &["server", "--stdio"],
             names: &["FIGMA_API_KEY"],
             vars: &[
-                ("FIGMA_API_KEY", "secret://figma/api-key"),
+                ("FIGMA_API_KEY", "[azukari:FIGMA_API_KEY:f1gma000]"),
                 ("PATH", "/usr/bin"),
             ],
             ..Case::default()
@@ -104,9 +101,9 @@ fn a_reference_in_argv_is_refused() {
     // R3: argv is world-readable through /proc; never substitute there.
     let store = store();
     for command in [
-        &["server", "--figma-api-key=secret://figma/api-key"][..],
-        &["server", "SECRET://figma/api-key"][..],
-        &["secret://figma/api-key"][..],
+        &["server", "--figma-api-key=[azukari:FIGMA_API_KEY:f1gma000]"][..],
+        &["server", "[AZUKARI:f1gma000]"][..],
+        &["[azukari:FIGMA_API_KEY:f1gma000]"][..],
     ] {
         let (result, log) = plan(
             &Case {
@@ -130,7 +127,7 @@ fn a_missing_item_fails_closed() {
     let (result, log) = plan(
         &Case {
             names: &["K"],
-            vars: &[("K", "secret://figma/missing")],
+            vars: &[("K", "[azukari:zzzzzzzz]")],
             ..Case::default()
         },
         &store,
@@ -142,7 +139,7 @@ fn a_missing_item_fails_closed() {
             reason: Reason::NotFound,
         }) => {
             assert_eq!(var, "K");
-            assert_eq!(r, reference("secret://figma/missing"));
+            assert_eq!(r, reference("[azukari:zzzzzzzz]"));
         }
         other => panic!("{other:?}"),
     }
@@ -150,19 +147,43 @@ fn a_missing_item_fails_closed() {
 }
 
 #[test]
-fn references_are_logged_redacted() {
-    // Review L5: the account may be a pasted token; logs carry the service and a hash.
+fn references_are_logged_without_their_label() {
+    // Review L5: a file can say anything in the label, a pasted token too.
     let store = store();
     let (_, log) = plan(
         &Case {
             names: &["K"],
-            vars: &[("K", "secret://figma/figd_pasted_as_account")],
+            vars: &[("K", "[azukari:ghp_pasted_as_a_label:f1gma000]")],
             ..Case::default()
         },
         &store,
     );
-    assert!(!log.contains("figd_pasted_as_account"), "{log}");
-    assert!(log.contains("secret://figma/<sha256:"), "{log}");
+    assert!(!log.contains("ghp_pasted"), "{log}");
+    assert!(log.contains("[azukari:f1gma000]"), "{log}");
+}
+
+#[test]
+fn an_old_reference_says_what_to_do() {
+    let store = store();
+    for (command, vars) in [
+        (&["server"][..], &[("K", "secret://figma/api-key")][..]),
+        (&["server", "secret://figma/api-key"][..], &[][..]),
+    ] {
+        let names: &[&str] = if vars.is_empty() { &[] } else { &["K"] };
+        let (result, log) = plan(
+            &Case {
+                command,
+                names,
+                vars,
+                ..Case::default()
+            },
+            &store,
+        );
+        assert!(result.is_err());
+        assert!(!log.contains("figma"), "{log}");
+        assert!(vars.is_empty() || log.contains("azukari import"), "{log}");
+    }
+    assert_eq!(store.lookups(), 0);
 }
 
 #[test]
@@ -172,8 +193,8 @@ fn one_failure_fails_the_whole_start() {
         &Case {
             names: &["A", "B"],
             vars: &[
-                ("A", "secret://figma/api-key"),
-                ("B", "secret://figma/missing"),
+                ("A", "[azukari:FIGMA_API_KEY:f1gma000]"),
+                ("B", "[azukari:zzzzzzzz]"),
             ],
             ..Case::default()
         },
@@ -183,12 +204,12 @@ fn one_failure_fails_the_whole_start() {
 }
 
 #[test]
-fn a_locked_item_fails_closed() {
+fn a_closed_safe_fails_closed() {
     let store = store();
     let (result, _) = plan(
         &Case {
             names: &["K"],
-            vars: &[("K", "secret://wallet/locked")],
+            vars: &[("K", "[azukari:c10sed00]")],
             ..Case::default()
         },
         &store,
@@ -196,7 +217,7 @@ fn a_locked_item_fails_closed() {
     assert!(matches!(
         result,
         Err(Failure::Unresolved {
-            reason: Reason::Store(StoreError::Locked),
+            reason: Reason::Store(StoreError::SafeClosed),
             ..
         })
     ));
@@ -208,7 +229,7 @@ fn several_matching_items_fail_closed() {
     let (result, log) = plan(
         &Case {
             names: &["K"],
-            vars: &[("K", "secret://dup/item")],
+            vars: &[("K", "[azukari:d0p00000]")],
             ..Case::default()
         },
         &store,
@@ -221,26 +242,24 @@ fn several_matching_items_fail_closed() {
         })
     ));
     assert!(
-        log.contains("ambiguous") && log.contains("remove the duplicate"),
+        log.contains("ambiguous") && log.contains("delete the copies"),
         "{log}"
     );
 }
 
 #[test]
 fn an_empty_value_fails_closed() {
-    // Measured on ksecretd 6.32: an item of a locked collection reads back as an empty
-    // secret instead of IsLocked. An empty value is never handed over, whatever
-    // is_locked said a moment earlier.
+    // Many servers take an empty key as "no login needed".
     let store = store();
     for case in [
         Case {
             names: &["K"],
-            vars: &[("K", "secret://empty/value")],
+            vars: &[("K", "[azukari:empty000]")],
             ..Case::default()
         },
         Case {
             fds: &["K"],
-            vars: &[("K", "secret://empty/value")],
+            vars: &[("K", "[azukari:empty000]")],
             ..Case::default()
         },
     ] {
@@ -249,24 +268,24 @@ fn an_empty_value_fails_closed() {
             matches!(
                 result,
                 Err(Failure::Unresolved {
-                    reason: Reason::EmptyOrLocked,
+                    reason: Reason::Empty,
                     ..
                 })
             ),
             "{result:?}"
         );
-        assert!(log.contains("empty_or_locked"), "{log}");
+        assert!(log.contains("empty"), "{log}");
     }
-    assert_eq!(Reason::EmptyOrLocked.code(), "empty_or_locked");
+    assert_eq!(Reason::Empty.code(), "empty");
 }
 
 #[test]
 fn an_unavailable_store_fails_closed() {
-    let store = InMemorySecretStore::unavailable();
+    let store = InMemorySecretStore::broken(StoreError::Unavailable("gone".into()));
     let (result, _) = plan(
         &Case {
             names: &["K"],
-            vars: &[("K", "secret://figma/api-key")],
+            vars: &[("K", "[azukari:FIGMA_API_KEY:f1gma000]")],
             ..Case::default()
         },
         &store,
@@ -281,39 +300,12 @@ fn an_unavailable_store_fails_closed() {
 }
 
 #[test]
-fn a_hanging_lookup_times_out() {
-    // R11: a locked wallet's prompt or a stuck bus must not hang the MCP spawn.
-    let store = store();
-    let started = std::time::Instant::now();
-    let (result, log) = plan(
-        &Case {
-            names: &["K"],
-            vars: &[("K", "secret://slow/item")],
-            ..Case::default()
-        },
-        &store,
-    );
-    assert!(
-        matches!(
-            result,
-            Err(Failure::Unresolved {
-                reason: Reason::Timeout,
-                ..
-            })
-        ),
-        "{result:?}"
-    );
-    assert!(started.elapsed() < Duration::from_secs(2));
-    assert!(log.contains("timeout"), "{log}");
-}
-
-#[test]
 fn debug_of_a_plan_redacts_secrets() {
     let store = store();
     let (plan, _) = ok_plan(
         &Case {
             names: &["FIGMA_API_KEY"],
-            vars: &[("FIGMA_API_KEY", "secret://figma/api-key")],
+            vars: &[("FIGMA_API_KEY", "[azukari:FIGMA_API_KEY:f1gma000]")],
             ..Case::default()
         },
         &store,
@@ -344,13 +336,12 @@ fn failure_codes_are_stable() {
     assert_eq!(
         Failure::Unresolved {
             var: "K".into(),
-            reference: reference("secret://a/b"),
-            reason: Reason::Timeout
+            reference: reference("[azukari:zzzzzzzz]"),
+            reason: Reason::NotFound
         }
         .code(),
         "unresolved"
     );
-    assert_eq!(Reason::Timeout.code(), "timeout");
     assert_eq!(Reason::NotFound.code(), "not_found");
-    assert_eq!(Reason::Store(StoreError::Locked).code(), "locked");
+    assert_eq!(Reason::Store(StoreError::SafeClosed).code(), "safe_closed");
 }

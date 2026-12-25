@@ -40,7 +40,9 @@ fn document(text: &str, only: &[&str]) -> Document {
 
 fn rendered(text: &str, only: &[&str]) -> String {
     let document = document(text, only);
-    let references: Vec<Reference> = document.moves.iter().map(|m| m.wanted.clone()).collect();
+    let references: Vec<_> = (0..document.moves.len())
+        .map(|at| Some(format!("[azukari:a000000{at}]")))
+        .collect();
     match document.render(text, &references) {
         Some(text) => text.to_string(),
         None => panic!("the edits do not fit"),
@@ -78,12 +80,12 @@ fn the_file_changes_only_where_a_key_was() {
             "\"command\": \"npx\",\n      \"args\": [\n        \"-y\",",
             "\"command\": \"azukari\",\n      \"args\": [\n        \"--env\",\n        \"FIGMA_API_KEY\",\n        \"--\",\n        \"npx\",\n        \"-y\",",
         )
-        .replace("\"xxxxxxxxxxxx\"", "\"secret://zeo-mcp/figma.FIGMA_API_KEY\"")
+        .replace("\"xxxxxxxxxxxx\"", "\"[azukari:a0000000]\"")
         .replace(
             "\"command\": \"gh-mcp\",",
             "\"command\": \"azukari\", \"args\": [\"--env\", \"GH_TOKEN\", \"--\", \"gh-mcp\"],",
         )
-        .replace("\"yyyyyyyyyyyy\"", "\"secret://zeo-mcp/gh.GH_TOKEN\"");
+        .replace("\"yyyyyyyyyyyy\"", "\"[azukari:a0000001]\"");
     let text = rendered(PRETTY, &[]);
     assert_eq!(text, expected);
     parsed(&text);
@@ -97,6 +99,12 @@ fn a_project_server_says_which_project() {
         .map(|m| m.place.clone())
         .collect();
     assert_eq!(places, ["figma", "gh (/home/u/p)"]);
+    let projects: Vec<_> = document(PRETTY, &[])
+        .moves
+        .into_iter()
+        .map(|m| m.project)
+        .collect();
+    assert_eq!(projects, [None, Some("/home/u/p".into())]);
 }
 
 #[test]
@@ -109,15 +117,18 @@ fn an_imported_file_has_nothing_left_to_import() {
 #[test]
 fn names_replace_the_rule() {
     let document = document(PRETTY, &["OUTPUT_DIR"]);
-    let found: Vec<&str> = document.moves.iter().map(|m| m.variable.as_str()).collect();
-    assert_eq!(found, ["OUTPUT_DIR"]);
+    let names = document.moves.iter().map(|m| m.details.variable.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["OUTPUT_DIR"]);
 }
 
 #[test]
 fn escaped_values_are_decoded_before_they_are_stored() {
     let text = r#"{"mcpServers":{"s":{"command":"x","env":{"A_KEY":"a\"b\\c\u00e9defgh"}}}}"#;
     let document = document(text, &[]);
-    assert_eq!(&*document.moves[0].value, "a\"b\\cédefgh".as_bytes());
+    let Origin::Text(value) = &document.moves[0].origin else {
+        panic!("not from the text");
+    };
+    assert_eq!(&**value, "a\"b\\cédefgh".as_bytes());
 }
 
 #[test]
@@ -141,7 +152,7 @@ fn every_shape_of_args_is_wrapped() {
 #[test]
 fn an_entry_behind_azukari_gains_only_the_missing_name() {
     let server = imported(
-        r#"{"command":"/usr/bin/azukari","args":["--env","A","--","npx"],"env":{"A":"secret://x/y","B_KEY":"xxxxxxxxxxxx"}}"#,
+        r#"{"command":"/usr/bin/azukari","args":["--env","A","--","npx"],"env":{"A":"[azukari:x0000000]","B_KEY":"xxxxxxxxxxxx"}}"#,
     );
     assert_eq!(server["command"], "/usr/bin/azukari");
     assert_eq!(
@@ -153,7 +164,7 @@ fn an_entry_behind_azukari_gains_only_the_missing_name() {
         r#"{"command":"azukari","args":["--env=B_KEY","npx"],"env":{"B_KEY":"xxxxxxxxxxxx"}}"#,
     );
     assert_eq!(server["args"], json!(["--env=B_KEY", "npx"]));
-    assert_eq!(server["env"]["B_KEY"], "secret://zeo-mcp/s.B_KEY");
+    assert_eq!(server["env"]["B_KEY"], "[azukari:a0000000]");
 }
 
 #[test]
@@ -163,7 +174,7 @@ fn what_cannot_be_wrapped_is_reported_and_left_alone() {
         format!(r#"{{"url":"https://example.com",{env}}}"#),
         format!(r#"{{"command":7,{env}}}"#),
         format!(r#"{{"command":"x","args":[1],{env}}}"#),
-        format!(r#"{{"command":"x","args":["--k=secret://a/b"],{env}}}"#),
+        format!(r#"{{"command":"x","args":["--k=[azukari:a0000000]"],{env}}}"#),
         format!(r#"{{"command":"azukari","args":["check"],{env}}}"#),
         format!(r#"{{"command":"azukari",{env}}}"#),
         format!(r#"{{"command":"azukari","args":["--fd","A_KEY","x"],{env}}}"#),
@@ -209,11 +220,20 @@ fn a_repeated_key_or_broken_json_is_refused() {
     );
 }
 
+/// The server's name says who issued the key, as far as it can be kept.
 #[test]
-fn a_server_name_outside_the_alphabet_gives_a_readable_reference() {
-    let text = r#"{"mcpServers":{"my server/2":{"command":"x","env":{"A_KEY":"xxxxxxxxxxxx"}}}}"#;
-    assert_eq!(
-        document(text, &[]).moves[0].wanted.to_string(),
-        "secret://zeo-mcp/my-server-2.A_KEY"
-    );
+fn a_server_names_the_service() {
+    for (server, service) in [
+        ("figma", "figma"),
+        ("my server\\n2", "my server 2"),
+        ("AutoOpen", ""),
+        ("", ""),
+    ] {
+        let text = format!(
+            r#"{{"mcpServers":{{"{server}":{{"command":"x","env":{{"A_KEY":"xxxxxxxxxxxx"}}}}}}}}"#
+        );
+        let details = document(&text, &[]).moves.remove(0).details;
+        assert_eq!(details.service, service);
+        assert_eq!(details.check(), Ok(()));
+    }
 }

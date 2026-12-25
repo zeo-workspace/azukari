@@ -1,8 +1,7 @@
 # Security policy
 
-azukari hands secrets from the Secret Service, or from its own safe, to a command's
-environment. A flaw in it
-can leak a credential, so reports are welcome and handled privately.
+azukari hands secrets from its safe to the commands you approve. A flaw in it can leak a
+credential, so reports are welcome and handled privately.
 
 ## Reporting a vulnerability
 
@@ -15,37 +14,59 @@ acknowledgement within a few days.
 
 Only the latest release is supported; fixes are not backported.
 
-## What azukari guards, and what it does not
+## What azukari guards
 
-It guards secrets **at rest in configuration files** (they hold `secret://SERVICE/ACCOUNT`
-instead of the value), **in argv** (a reference in the command's arguments is refused,
-because `/proc/<pid>/cmdline` is readable by every user), **in logs** (no value, length,
-prefix, account or argument text is ever logged), **on the bus** (an encrypted session is
-required unless `--allow-plain-session` is given), and **in core dumps** (the process is
-not dumpable while it holds values). It resolves only the variables a configuration names
-with `--env`/`--fd`, never ones inherited from the client. It fails closed: an unresolved,
-locked, ambiguous or empty reference exits 2 before the command starts.
+- **Files**: configuration holds a reference, `[azukari:VARIABLE:ID]`. The ID is random and says
+  nothing about the value.
+- **Arguments**: a reference in the command's arguments is refused, because every user can read
+  `/proc/<pid>/cmdline`.
+- **Logs and questions**: no value, length, prefix or argument text, ever.
+- **Memory**: the process is not dumpable while it holds a value or a password: no core dump, and
+  no reading by another process of the same user. It introduces itself to the agent *before* it
+  holds one, since it must be readable for that.
+- **Release**: a key goes only to a command the operator approved, for one session, folder and
+  command. It resolves only the variables named with `--env` or `--fd`, and fails closed.
+- **The rest of the safe**: the password opens only the projects in use.
 
-It does **not** guard against a process running as the same user. Such a process can ask
-an unlocked Secret Service for the item itself, or read the server's
-`/proc/<pid>/environ` (or `/proc/<pid>/fd/N` for `--fd`). That limit belongs to the store;
-a sandbox that keeps the session bus out is what closes it. `get` hands the value to whoever
-runs it, through a pipe only, and `import` rewrites a file you name: both act with your
-rights and give no process anything it could not already ask the keyring for. The README's "Security model" section has the details.
+## What counts as a vulnerability
 
-With a safe (`azukari init`), a key is released only after the operator approves it, for one
-session, folder and command. A way to receive a key **without** a window that should have
-appeared is a vulnerability: a request the agent attributes to the wrong process, an approval
-that covers another command, a remembered rule added from outside the safe, a value in a log or
-in the approval window, an answer that did not come from the window. These are not, because no
-program of the same user can prevent them: reading `/proc/<pid>/environ` of a server that runs;
-starting again, inside its session (in any session, for the policy `project`), a command that was
-approved; debugging or changing an approved program; sending clicks and keys to the screen; and
-imitating the password window or the agent before the real one starts. Any program of yours may also run `azukari lock`:
-it only takes away. If in doubt, report it.
+A way to receive a key **without** a question that should have appeared, or to change what the
+operator sees or answers:
+
+- a request the agent attributes to the wrong process;
+- an approval that covers another command, folder or session;
+- a remembered approval added from outside the safe;
+- a value in a log, a question or `azukari list`;
+- an answer taken from somebody who was not asked: a seat (`azukari tui`, `azukari attach`) that
+  answers without the password having been given, or for a session that is not its own (only
+  `tui --answer-all` may), or a password shown to an attached application;
+- text from a file or a command line that changes how a question looks in the terminal or in a
+  window.
+
+## What does not
+
+No program of the same user can prevent these, so they are not azukari's to fix; a sandbox around
+the untrusted program is:
+
+- reading `/proc/<pid>/environ` (or `/proc/<pid>/fd/N`) of a server that is running;
+- starting again, inside its session (in any session, for the policy `project`), a command that was
+  approved;
+- debugging or changing an approved program, or an application the operator attached;
+- sending clicks and keys to the screen or to a terminal;
+- imitating the password window, or the agent before the real one starts.
+
+Three more are known and accepted:
+
+- **`azukari lock` works for any program of yours.** It only takes away.
+- **`azukari add` tells whether a value is already there**, by returning the reference it has. A
+  program that asks must know the whole value first, and a wrong guess leaves an entry behind.
+- **Names are readable while the safe is open.** `azukari list` shows names, variables, services
+  and folders to any program of yours, never a value.
+
+If in doubt, report it.
 
 ## Supply chain
 
-`Cargo.lock` is committed and every build uses `--locked`. `make check` runs
-`cargo audit` and `gitleaks`; the pre-commit hook runs gitleaks on staged changes.
-There is no CI yet, so those results are the maintainer's local runs.
+`Cargo.lock` is committed and every build uses `--locked`. `make check` runs `cargo audit` and
+`gitleaks`; the pre-commit hook runs gitleaks on staged changes. There is no CI yet, so those
+results are the maintainer's local runs.

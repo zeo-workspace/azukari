@@ -1,0 +1,179 @@
+// azukari's windows on GNOME and other GTK desktops, run by gjs: the approval (a request
+// with `items`) and the confirmation of a change (one with `lines`). Written and answered as
+// ask.qml is: one line on stderr, the request's own word and then the answer. Closed, killed
+// or not answered in time, it releases and changes nothing.
+
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
+
+const request = null // AZUKARI-REQUEST
+;
+
+Gtk.init();
+
+const loop = new GLib.MainLoop(null, false);
+let answered = false;
+
+function answer(value) {
+    if (answered)
+        return;
+    answered = true;
+    printerr(request.nonce + JSON.stringify(value));
+    loop.quit();
+}
+
+// Never as markup: the text holds what a program asked for.
+function label(text, classes = [], wrap = Pango.WrapMode.WORD_CHAR) {
+    return new Gtk.Label({
+        label: text,
+        use_markup: false,
+        xalign: 0,
+        hexpand: true,
+        wrap: true,
+        wrap_mode: wrap,
+        selectable: false,
+        css_classes: classes,
+    });
+}
+
+const approval = request.items !== undefined;
+const refuse = () => answer(approval ? { release: [], lasts: 'once' } : { yes: false });
+
+const window = new Gtk.Window({
+    title: 'azukari',
+    default_width: 640,
+    icon_name: 'dialog-password-symbolic',
+});
+window.connect('close-request', () => {
+    refuse();
+    return false;
+});
+const keys = new Gtk.ShortcutController({ scope: Gtk.ShortcutScope.GLOBAL });
+keys.add_shortcut(new Gtk.Shortcut({
+    trigger: Gtk.ShortcutTrigger.parse_string('Escape'),
+    action: Gtk.CallbackAction.new(() => {
+        refuse();
+        return true;
+    }),
+}));
+window.add_controller(keys);
+
+const body = new Gtk.Box({
+    orientation: Gtk.Orientation.VERTICAL,
+    spacing: 12,
+    margin_top: 18,
+    margin_bottom: 18,
+    margin_start: 18,
+    margin_end: 18,
+});
+window.set_child(body);
+
+const count = approval ? request.items.length : 0;
+body.append(label(
+    approval
+        ? request.program + (count === 1 ? ' asks for a secret' : ` asks for ${count} secrets`)
+        : request.title,
+    ['title-2']));
+body.append(label(
+    approval ? request.folder : `Asked by ${request.program}`,
+    ['dim-label'],
+    Pango.WrapMode.CHAR));
+
+const rows = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12 });
+body.append(new Gtk.ScrolledWindow({
+    child: rows,
+    vexpand: true,
+    hscrollbar_policy: Gtk.PolicyType.NEVER,
+    propagate_natural_height: true,
+    max_content_height: 520,
+}));
+
+const ticks = [];
+let armed = false;
+const yes = new Gtk.Button({ sensitive: false });
+
+function refresh() {
+    const chosen = ticks.filter(tick => tick.active).length;
+    if (approval)
+        yes.label = chosen === 0 ? 'Release' : `Release ${chosen}`;
+    yes.sensitive = armed && (!approval || chosen > 0);
+}
+
+for (const item of request.items ?? []) {
+    const texts = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 2 });
+    texts.append(label(item.name, ['heading']));
+    if (item.about !== '')
+        texts.append(label(item.about, ['dim-label']));
+    // Whole, never cut: the end is where a bad command would hide.
+    texts.append(label(item.command, ['monospace'], Pango.WrapMode.CHAR));
+    if (item.note !== '')
+        texts.append(label(item.note, ['dim-label']));
+    if (item.warning !== '')
+        texts.append(label(item.warning, ['warning']));
+    // What has a warning starts unticked.
+    const tick = new Gtk.CheckButton({ child: texts, active: item.warning === '' });
+    tick.connect('toggled', refresh);
+    ticks.push(tick);
+    rows.append(tick);
+}
+for (const line of request.lines ?? [])
+    rows.append(label(line));
+
+let lasts = 'session';
+if (approval && request.can_last) {
+    const choices = new Gtk.Box({ spacing: 12 });
+    choices.append(new Gtk.Label({ label: 'Release for' }));
+    let group = null;
+    for (const [word, text] of [['session', 'this session'], ['once', 'once'], ['hour', '1 hour']]) {
+        const choice = new Gtk.CheckButton({ label: text, active: word === lasts });
+        if (group === null)
+            group = choice;
+        else
+            choice.set_group(group);
+        choice.connect('toggled', () => {
+            if (choice.active)
+                lasts = word;
+        });
+        choices.append(choice);
+    }
+    body.append(choices);
+}
+
+let left = request.seconds;
+const clock = label('', ['dim-label']);
+const showLeft = () => {
+    clock.label = `${approval ? 'Denied' : 'Cancelled'} in ${left} s without an answer`;
+};
+showLeft();
+const no = new Gtk.Button({ label: approval ? 'Deny' : 'Cancel' });
+no.connect('clicked', refuse);
+if (!approval)
+    yes.label = request.action;
+yes.connect('clicked', () => answer(approval
+    ? { release: ticks.flatMap((tick, i) => tick.active ? [i] : []), lasts: lasts }
+    : { yes: true }));
+const buttons = new Gtk.Box({ spacing: 12 });
+buttons.append(clock);
+buttons.append(no);
+buttons.append(yes);
+body.append(buttons);
+refresh();
+
+// A click or a key meant for the window that was here a moment ago approves nothing.
+GLib.timeout_add(GLib.PRIORITY_DEFAULT, 800, () => {
+    armed = true;
+    refresh();
+    return GLib.SOURCE_REMOVE;
+});
+GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+    left -= 1;
+    showLeft();
+    if (left <= 0)
+        refuse();
+    return left > 0;
+});
+
+window.present();
+no.grab_focus();
+loop.run();

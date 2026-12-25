@@ -7,10 +7,9 @@
 
 mod common;
 
-use azukari::fixture::{FIGMA_VALUE, GITHUB_VALUE};
+use azukari::fixture::{BIG, CLOSED, COPIED, FIGMA, FIGMA_VALUE, GITHUB, GITHUB_VALUE, NONE, NUL};
 use common::{contains, sha256_hex, text};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
 const MEMSTORE: &str = env!("CARGO_BIN_EXE_azukari-memstore");
 
@@ -36,7 +35,7 @@ fn output(command: &mut Command) -> Output {
 #[test]
 fn the_value_reaches_the_child_env_and_nowhere_else() {
     let child = launcher()
-        .env("FIGMA_API_KEY", "secret://figma/api-key")
+        .env("FIGMA_API_KEY", FIGMA)
         .args(["--env", "FIGMA_API_KEY", "--", "sh", "-c", PROBE])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -79,11 +78,7 @@ fn the_value_reaches_the_child_env_and_nowhere_else() {
         stderr.contains("\"event\":\"resolve\""),
         "debug log expected: {stderr}"
     );
-    assert!(stderr.contains("secret://figma/<sha256:"), "{stderr}");
-    assert!(
-        !stderr.contains("api-key"),
-        "the account is logged hashed: {stderr}"
-    );
+    assert!(stderr.contains("[azukari:f1gma000]"), "{stderr}");
 }
 
 #[test]
@@ -91,8 +86,8 @@ fn an_unnamed_reference_passes_through_untouched() {
     // Review H2: an ambient reference is not resolved for a server that did not name it.
     let out = output(
         launcher()
-            .env("FIGMA_API_KEY", "secret://figma/api-key")
-            .env("GITHUB_TOKEN", "secret://github/pat")
+            .env("FIGMA_API_KEY", FIGMA)
+            .env("GITHUB_TOKEN", GITHUB)
             .args([
                 "--env",
                 "FIGMA_API_KEY",
@@ -103,7 +98,7 @@ fn an_unnamed_reference_passes_through_untouched() {
             ]),
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "secret://github/pat");
+    assert_eq!(text(&out.stdout), GITHUB);
     assert!(!contains(&out.stdout, GITHUB_VALUE));
     let stderr = text(&out.stderr);
     assert!(
@@ -114,83 +109,26 @@ fn an_unnamed_reference_passes_through_untouched() {
 
 #[test]
 fn without_env_nothing_is_resolved() {
-    let out = output(
-        launcher()
-            .env("FIGMA_API_KEY", "secret://figma/api-key")
-            .args(["--", "sh", "-c", r#"printf %s "$FIGMA_API_KEY""#]),
-    );
+    let out = output(launcher().env("FIGMA_API_KEY", FIGMA).args([
+        "--",
+        "sh",
+        "-c",
+        r#"printf %s "$FIGMA_API_KEY""#,
+    ]));
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "secret://figma/api-key");
-}
-
-fn wait_for_cmdline(pid: u32, prefix: &str) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(5) {
-        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        if cmdline.starts_with(prefix.as_bytes()) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    false
-}
-
-#[test]
-fn azukari_is_not_dumpable_while_it_holds_values() {
-    // Review H1: with a systemd-coredump core_pattern any abort would write the values to
-    // disk, and a same-uid process could read /proc/<pid>/mem. PR_SET_DUMPABLE=0 makes
-    // /proc/<pid>/environ (and mem) root-owned; execve restores it for the server.
-    let child = launcher()
-        .env("AZUKARI_TIMEOUT", "3")
-        .env("K", "secret://slow/item")
-        .args(["--env", "K", "--", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => panic!("{error}"),
-    };
-    let pid = child.id();
-    assert!(wait_for_cmdline(pid, MEMSTORE), "launcher never showed up");
-    std::thread::sleep(Duration::from_millis(100));
-    let environ = std::fs::read(format!("/proc/{pid}/environ"));
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(
-        matches!(&environ, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
-        "environ of the launcher was readable: {:?}",
-        environ.map(|bytes| bytes.len())
-    );
-}
-
-#[test]
-fn the_server_is_dumpable_again_after_exec() {
-    let child = launcher()
-        .env("FIGMA_API_KEY", "secret://figma/api-key")
-        .args(["--env", "FIGMA_API_KEY", "--", "sleep", "2"])
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => panic!("{error}"),
-    };
-    let pid = child.id();
-    assert!(wait_for_cmdline(pid, "sleep"), "the exec never happened");
-    let environ = std::fs::read(format!("/proc/{pid}/environ"));
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(environ.is_ok(), "{environ:?}");
+    assert_eq!(text(&out.stdout), FIGMA);
 }
 
 #[test]
 fn closed_stdio_is_reopened_on_dev_null_before_anything_else() {
-    // Review L6: with fd 1 closed, the runtime's epoll fd would take its number and the
-    // header JSON would be written into it.
+    // Review L6: with fd 1 closed, the next file opened would take its number and the
+    // report would be written into it.
     // `sh -c SCRIPT NAME` sets $0 to NAME: the shell closes fd 1, then becomes azukari.
     let out = output(common::command("sh").env("AZUKARI_LOG", "debug").args([
         "-c",
-        r#"exec 1>&-; exec "$0" --headers "X-A=secret://github/pat""#,
+        r#"exec 1>&-; A="$1" exec "$0" check --json"#,
         MEMSTORE,
+        GITHUB,
     ]));
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
@@ -208,7 +146,7 @@ fn a_reference_in_argv_is_refused_before_anything_runs() {
         "-c",
         "echo ran",
         "sh",
-        "--key=secret://figma/api-key",
+        &format!("--key={FIGMA}"),
     ]));
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stdout), "", "the command must not run");
@@ -219,63 +157,47 @@ fn a_reference_in_argv_is_refused_before_anything_runs() {
 
 #[test]
 fn a_missing_item_exits_2_naming_the_reference() {
-    let out = output(
-        launcher()
-            .env("FIGMA_API_KEY", "secret://figma/missing")
-            .args(["--env", "FIGMA_API_KEY", "--", "sh", "-c", "echo ran"]),
-    );
+    let out = output(launcher().env("FIGMA_API_KEY", NONE).args([
+        "--env",
+        "FIGMA_API_KEY",
+        "--",
+        "sh",
+        "-c",
+        "echo ran",
+    ]));
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stdout), "");
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("secret://figma/<sha256:"), "{stderr}");
+    assert!(stderr.contains("[azukari:zzzzzzzz]"), "{stderr}");
     assert!(stderr.contains("not_found"), "{stderr}");
 }
 
 #[test]
-fn a_locked_item_exits_2() {
+fn a_closed_safe_exits_2() {
     let out = output(
         launcher()
-            .env("K", "secret://wallet/locked")
+            .env("K", CLOSED)
             .args(["--env", "K", "--", "sh", "-c", "echo ran"]),
     );
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stdout), "");
-    assert!(text(&out.stderr).contains("locked"));
+    assert!(text(&out.stderr).contains("safe_closed"));
 }
 
 #[test]
-fn several_matching_items_exit_2() {
+fn a_copied_id_exits_2() {
     let out = output(
         launcher()
-            .env("K", "secret://dup/item")
+            .env("K", COPIED)
             .args(["--env", "K", "--", "sh", "-c", "echo ran"]),
     );
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stdout), "");
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("ambiguous") && stderr.contains("remove the duplicate"),
+        stderr.contains("ambiguous") && stderr.contains("delete the copies"),
         "{stderr}"
     );
-}
-
-#[test]
-fn a_hanging_store_times_out_with_exit_2() {
-    let started = Instant::now();
-    let out = output(
-        launcher()
-            .env("AZUKARI_TIMEOUT", "0.3")
-            .env("K", "secret://slow/item")
-            .args(["--env", "K", "--", "sh", "-c", "echo ran"]),
-    );
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(text(&out.stdout), "");
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(text(&out.stderr).contains("timeout"));
 }
 
 #[test]
@@ -289,7 +211,7 @@ fn a_too_big_environment_exits_126_saying_so() {
     // Review L8: a value over MAX_ARG_STRLEN (128 KiB) makes execve fail with E2BIG.
     let out = output(
         launcher()
-            .env("BIG", "secret://big/value")
+            .env("BIG", BIG)
             .args(["--env", "BIG", "--", "true"]),
     );
     assert_eq!(out.status.code(), Some(126), "{}", text(&out.stderr));
@@ -302,11 +224,14 @@ fn a_too_big_environment_exits_126_saying_so() {
 
 #[test]
 fn the_child_exit_status_is_returned() {
-    let out = output(
-        launcher()
-            .env("FIGMA_API_KEY", "secret://figma/api-key")
-            .args(["--env", "FIGMA_API_KEY", "--", "sh", "-c", "exit 7"]),
-    );
+    let out = output(launcher().env("FIGMA_API_KEY", FIGMA).args([
+        "--env",
+        "FIGMA_API_KEY",
+        "--",
+        "sh",
+        "-c",
+        "exit 7",
+    ]));
     assert_eq!(out.status.code(), Some(7));
 }
 
@@ -323,7 +248,7 @@ fn a_usage_error_exits_2_without_echoing_the_argument() {
 fn a_name_given_twice_exits_2() {
     let out = output(
         launcher()
-            .env("K", "secret://figma/api-key")
+            .env("K", FIGMA)
             .args(["--env", "K", "--fd", "K", "--", "true"]),
     );
     assert_eq!(out.status.code(), Some(2));
@@ -341,7 +266,7 @@ sha256sum < "$KEYFILE" | cut -d" " -f1
 env | grep -c fixture- || true"#;
     let out = output(
         launcher()
-            .env("KEYFILE", "secret://figma/api-key")
+            .env("KEYFILE", FIGMA)
             .args(["--fd", "KEYFILE", "--", "sh", "-c", probe]),
     );
     let stdout = text(&out.stdout);
@@ -354,7 +279,7 @@ env | grep -c fixture- || true"#;
 
 #[test]
 fn fd_mode_carries_a_value_holding_nul() {
-    let out = output(launcher().env("KEYFILE", "secret://nul/value").args([
+    let out = output(launcher().env("KEYFILE", NUL).args([
         "--fd",
         "KEYFILE",
         "--",
@@ -370,7 +295,7 @@ fn fd_mode_carries_a_value_holding_nul() {
 fn headers_mode_prints_the_json_object() {
     let out = output(launcher().args([
         "--headers",
-        "Authorization=Bearer secret://github/pat",
+        &format!("Authorization=Bearer {GITHUB}"),
         "X-Static=1",
     ]));
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -388,8 +313,8 @@ fn headers_mode_prints_the_json_object() {
 fn check_json_reports_without_values() {
     let out = output(
         launcher()
-            .env("A", "secret://figma/api-key")
-            .env("B", "secret://figma/missing")
+            .env("A", FIGMA)
+            .env("B", NONE)
             .args(["check", "--json"]),
     );
     assert_eq!(

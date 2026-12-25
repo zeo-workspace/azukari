@@ -5,11 +5,29 @@ fn names(list: &[&str]) -> Vec<String> {
 }
 
 fn rendered(text: &str, document: &Document) -> String {
-    let references: Vec<Reference> = document.moves.iter().map(|m| m.wanted.clone()).collect();
+    let references: Vec<_> = (0..document.moves.len())
+        .map(|at| Some(format!("[azukari:a000000{at}]")))
+        .collect();
     match document.render(text, &references) {
         Some(text) => text.to_string(),
         None => panic!("the edits do not fit"),
     }
+}
+
+fn values(document: &Document) -> Vec<&[u8]> {
+    document
+        .moves
+        .iter()
+        .map(|found| match &found.origin {
+            Origin::Text(value) => &**value,
+            Origin::Keyring { .. } => panic!("not from the text"),
+        })
+        .collect()
+}
+
+fn variables(document: &Document) -> Vec<&str> {
+    let names = document.moves.iter();
+    names.map(|found| found.details.variable.as_str()).collect()
 }
 
 #[test]
@@ -21,27 +39,29 @@ fn only_the_value_changes_and_the_rest_stays_byte_for_byte() {
         &names(&["GITHUB_TOKEN", "A_KEY", "LAST_KEY"]),
     );
     assert!(document.skipped.is_empty(), "{:?}", document.skipped);
-    let values: Vec<&[u8]> = document.moves.iter().map(|m| &*m.value).collect();
-    assert_eq!(values, [&b"xxxxxxxxxxxx"[..], b"yy yy#yyyy", b"zzzzzzzzz"]);
+    assert_eq!(
+        values(&document),
+        [&b"xxxxxxxxxxxx"[..], b"yy yy#yyyy", b"zzzzzzzzz"]
+    );
     assert_eq!(
         rendered(text, &document),
-        "# token\nGITHUB_TOKEN=secret://bentoo/GITHUB_TOKEN  \n\nexport A_KEY=secret://bentoo/A_KEY\r\nCITY=Campinas\nLAST_KEY=secret://bentoo/LAST_KEY"
+        "# token\nGITHUB_TOKEN=[azukari:a0000000]  \n\nexport A_KEY=[azukari:a0000001]\r\nCITY=Campinas\nLAST_KEY=[azukari:a0000002]"
     );
     assert_eq!(document.moves[1].place, "line 4");
+    assert_eq!(document.moves[1].details.site, "bentoo");
 }
 
 #[test]
 fn without_names_the_rule_chooses() {
-    let text = "GITHUB_TOKEN=xxxxxxxxxxxx\nCITY=Campinas\nDONE_KEY=secret://a/b\nUSED_KEY=$OTHER\n";
+    let text = "GITHUB_TOKEN=xxxxxxxxxxxx\nCITY=Campinas\nDONE_KEY=[azukari:a0000000]\nOLD_KEY=secret://a/b\nUSED_KEY=$OTHER\n";
     let document = scan(text, "app", &[]);
-    let found: Vec<&str> = document.moves.iter().map(|m| m.variable.as_str()).collect();
-    assert_eq!(found, ["GITHUB_TOKEN"]);
+    assert_eq!(variables(&document), ["GITHUB_TOKEN"]);
     assert!(document.skipped.is_empty(), "{:?}", document.skipped);
 }
 
 #[test]
 fn a_named_variable_that_is_already_a_reference_is_left_alone() {
-    let document = scan("K=secret://a/b\n", "app", &names(&["K"]));
+    let document = scan("K=[azukari:a0000000]\n", "app", &names(&["K"]));
     assert!(document.moves.is_empty() && document.skipped.is_empty());
 }
 

@@ -1,6 +1,5 @@
 //! `get` and `import` as programs: what reaches stdout, a file, and the exit code.
-//! Through `azukari-memstore`, whose store lasts one process, so `import --apply` ending
-//! in a server that starts is proved in `oo7_daemon_service.rs`.
+//! Through `azukari-memstore`, whose store lasts one process; `keep.rs` has the real safe.
 
 #![cfg(feature = "test-support")]
 // Tests drive the launcher as a child process, which azukari itself never does.
@@ -8,7 +7,7 @@
 
 mod common;
 
-use azukari::fixture::GITHUB_VALUE;
+use azukari::fixture::{COPIED, GITHUB, GITHUB_VALUE, NONE};
 use common::{contains, text};
 use std::fs::File;
 use std::process::{Command, Output, Stdio};
@@ -24,20 +23,25 @@ fn output(command: &mut Command) -> Output {
 
 #[test]
 fn get_writes_the_value_to_a_pipe_and_nothing_else() {
-    let out = output(common::command(MEMSTORE).args(["get", "secret://github/pat"]));
+    let out = output(common::command(MEMSTORE).args(["get", GITHUB]));
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(out.stdout, GITHUB_VALUE);
     assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
 }
 
 #[test]
-fn get_refuses_what_is_not_a_pipe_before_any_lookup() {
+fn a_value_is_refused_to_what_is_not_a_pipe_before_any_lookup() {
     let path = std::env::temp_dir().join(format!("azukari-get-{}", std::process::id()));
+    let header = format!("Authorization=Bearer {GITHUB}");
     let targets = [
-        File::create(&path),
-        File::options().write(true).open("/dev/null"),
+        (["get", GITHUB], File::create(&path)),
+        (["--headers", &header], File::create(&path)),
+        (
+            ["get", GITHUB],
+            File::options().write(true).open("/dev/null"),
+        ),
     ];
-    for target in targets {
+    for (args, target) in targets {
         let target = match target {
             Ok(target) => target,
             Err(error) => panic!("{error}"),
@@ -45,7 +49,7 @@ fn get_refuses_what_is_not_a_pipe_before_any_lookup() {
         let out = output(
             common::command(MEMSTORE)
                 .env("AZUKARI_LOG", "debug")
-                .args(["get", "secret://github/pat"])
+                .args(args)
                 .stdout(Stdio::from(target))
                 .stderr(Stdio::piped()),
         );
@@ -61,9 +65,9 @@ fn get_refuses_what_is_not_a_pipe_before_any_lookup() {
 #[test]
 fn get_that_fails_writes_nothing_to_stdout() {
     for (reference, code) in [
-        ("secret://none/none", "not_found"),
-        ("secret://dup/item", "ambiguous"),
-        ("GITHUB_TOKEN", "not_a_reference"),
+        (NONE, "not_found"),
+        (COPIED, "ambiguous"),
+        ("GITHUB_TOKEN", "malformed_reference"),
     ] {
         let out = output(common::command(MEMSTORE).args(["get", reference]));
         assert_eq!(out.status.code(), Some(2), "{reference}");

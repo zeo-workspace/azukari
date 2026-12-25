@@ -1,40 +1,60 @@
 //! The agent's process: the socket, a thread per request, and one thread that asks.
 
-use super::broker::{Answer, Broker, Prompter, Request};
+use super::broker::{Answer, Broker, Request};
+use super::calls::{not_understood, refused};
 use super::grants::Now;
-use super::peer::{OwnBinary, Peer, PeerError, identify, is_hidden};
-use super::wire::{self, Call, Envelope, Reply, WireAnswer, WireApproval, WireStatus};
+use super::peer::{OwnBinary, Peer, PeerError, SeatKind, identify, is_hidden};
+use super::screen::ANSWER_TIME;
+use super::seat::Seats;
+use super::window::Prompter;
+use super::wire::{self, Call, Hello, Lines, Reply, WireAnswer};
 use crate::log::{Level, Logger};
-use crate::reference::{self, Reference};
-use crate::safe::Policy;
 use serde_json::json;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use zeroize::Zeroizing;
 
 /// How long requests that arrive together are gathered before the window opens. A
 /// project starts its servers within this.
 const GATHER: Duration = Duration::from_secs(1);
-/// For a request to arrive whole; nobody types it.
-const REQUEST_TIME: Duration = Duration::from_secs(5);
+/// For the greeting to arrive whole; nobody types it.
+const GREETING_TIME: Duration = Duration::from_secs(5);
+/// For the request after it: `add --stdin` may wait for the program that writes the value.
+const REQUEST_TIME: Duration = Duration::from_mins(2);
 /// Two hundred servers starting at once is a loop, not a project.
 const MAX_WAITING: usize = 200;
 
-struct Waiting {
-    request: Request,
-    reply: Sender<Vec<Answer>>,
+pub(super) struct Waiting {
+    pub request: Request,
+    pub reply: Sender<Vec<Answer>>,
 }
 
-struct Agent<P> {
-    broker: Broker<P>,
+pub(super) struct Agent<P> {
+    pub broker: Broker<Seats<P>>,
     own: OwnBinary,
     level: Level,
-    queue: Mutex<Sender<Waiting>>,
+    pub queue: Mutex<Sender<Waiting>>,
     socket: PathBuf,
+}
+
+/// What was asked, what is answered, and who stays afterwards.
+struct Served {
+    op: &'static str,
+    reply: Reply,
+    seat: Option<(Peer, SeatKind)>,
+}
+
+impl Served {
+    fn of(op: &'static str, reply: Reply) -> Self {
+        Self {
+            op,
+            reply,
+            seat: None,
+        }
+    }
 }
 
 /// Boot time: unlike the monotonic clock, it counts while the machine sleeps.
@@ -82,7 +102,7 @@ pub fn run<P: Prompter + 'static>(
     );
     let (sender, receiver) = channel();
     let agent = Arc::new(Agent {
-        broker: Broker::new(safe, prompter, boot_time),
+        broker: Broker::new(safe, Seats::new(prompter, ANSWER_TIME), boot_time),
         own,
         level,
         queue: Mutex::new(sender),
@@ -104,7 +124,7 @@ pub fn run<P: Prompter + 'static>(
         match stream {
             Ok(stream) => {
                 let agent = Arc::clone(&agent);
-                std::thread::spawn(move || agent.serve(stream));
+                std::thread::spawn(move || agent.serve(&stream));
             }
             Err(error) => {
                 logger.log(
@@ -179,10 +199,11 @@ impl<P: Prompter> Agent<P> {
         }
     }
 
-    fn serve(&self, mut stream: UnixStream) {
+    fn serve(&self, stream: &UnixStream) {
         let logger = Logger::stderr(self.level);
         let started = boot_time();
-        let (op, reply) = match self.answer(&mut stream) {
+        let mut lines = Lines::new(stream);
+        let Served { op, reply, seat } = match self.answer(&mut lines) {
             Ok(done) => done,
             Err(error) => {
                 logger.log(
@@ -193,147 +214,97 @@ impl<P: Prompter> Agent<P> {
                 return;
             }
         };
-        let outcome = match &reply {
+        self.log_request(op, &reply, started);
+        if op == "lock" {
+            let _ = std::fs::remove_file(&self.socket);
+        }
+        let _ = wire::send_json(stream, &reply);
+        if op == "lock" {
+            // Every value, the key and every approval end with the process.
+            std::process::exit(0);
+        }
+        if let Some((peer, kind)) = seat {
+            let ended = self.broker.prompter.sit(lines, &peer, kind, |seat, call| {
+                self.serve_seat(seat, call, &peer)
+            });
+            let detail = ended.err().map(|error| error.to_string());
+            logger.log(Level::Info, "seat_left", json!({"detail": detail}));
+        }
+    }
+
+    pub(super) fn log_request(&self, op: &str, reply: &Reply, started: Now) {
+        let outcome = match reply {
             Reply::Refused { code, .. } => code.clone(),
             Reply::Done(false) => "cancelled".to_owned(),
             Reply::Answers(answers) => summary(answers),
-            Reply::Done(true) | Reply::Status(_) => "ok".to_owned(),
+            Reply::Done(true)
+            | Reply::Status(_)
+            | Reply::Stored(_)
+            | Reply::Listing { .. }
+            | Reply::Was(_) => "ok".to_owned(),
         };
-        logger.log(
+        let ms = boot_time().saturating_sub(started).as_millis();
+        Logger::stderr(self.level).log(
             Level::Info,
             "request",
             json!({
                 "op": op,
                 "outcome": outcome,
-                "ms": u64::try_from(boot_time().saturating_sub(started).as_millis())
-                    .unwrap_or(u64::MAX),
+                "ms": u64::try_from(ms).unwrap_or(u64::MAX),
             }),
         );
-        if op == "lock" {
-            let _ = std::fs::remove_file(&self.socket);
-        }
-        let _ = wire::send_json(&mut stream, &reply);
-        if op == "lock" {
-            // Every value, the key and every approval end with the process.
-            std::process::exit(0);
-        }
     }
 
-    fn answer(&self, stream: &mut UnixStream) -> std::io::Result<(&'static str, Reply)> {
-        rustix::net::sockopt::set_socket_passcred(&*stream, true)?;
-        stream.set_read_timeout(Some(REQUEST_TIME))?;
-        stream.set_write_timeout(Some(REQUEST_TIME))?;
-        let (line, pid) = wire::receive(stream)?;
-        let envelope: Envelope = match serde_json::from_slice(&line) {
-            Ok(envelope) => envelope,
-            // Not the parser's words: they may quote what was sent.
-            Err(_) => return Ok(("unknown", refused("bad_request", "not understood"))),
+    fn answer(&self, lines: &mut Lines<&UnixStream>) -> std::io::Result<Served> {
+        let stream = lines.stream;
+        rustix::net::sockopt::set_socket_passcred(stream, true)?;
+        stream.set_read_timeout(Some(GREETING_TIME))?;
+        stream.set_write_timeout(Some(GREETING_TIME))?;
+        let (line, pid) = lines.receive()?;
+        // Not the parser's words, here and below: they may quote what was sent.
+        let Ok(hello) = serde_json::from_slice::<Hello>(&line) else {
+            return Ok(Served::of("unknown", not_understood()));
         };
-        let op = envelope.call.name();
         // From anybody and of any version: it only takes away, and after an upgrade it is
         // how the new azukari ends the old agent.
-        if matches!(envelope.call, Call::Lock) {
+        if hello.is_lock() {
             self.broker.close();
-            return Ok((op, Reply::Done(true)));
+            return Ok(Served::of("lock", Reply::Done(true)));
         }
-        if envelope.v != wire::VERSION {
-            return Ok((
-                op,
-                refused("other_version", "run azukari lock, then try again"),
-            ));
+        if hello.v != wire::VERSION {
+            let detail = "run azukari lock, then try again";
+            return Ok(Served::of("hello", refused("other_version", detail)));
         }
         let peer = match identify(pid, &self.own) {
             Ok(peer) => peer,
-            Err(error) => return Ok((op, unknown_peer(&error))),
+            Err(error) => return Ok(Served::of("hello", unknown_peer(&error))),
         };
         let (seen, expected) = wire::handshake()?;
         wire::send(stream, &seen)?;
-        let (go, again) = wire::receive(stream)?;
-        if go.as_slice() != expected || again != pid || !is_hidden(peer.process) {
-            return Ok((op, refused("bad_request", "not understood")));
+        let (go, again) = lines.receive()?;
+        if go.as_slice() != expected || again != pid {
+            return Ok(Served::of("hello", not_understood()));
         }
-        Ok((op, self.call(envelope.call, peer)))
-    }
-
-    fn call(&self, call: Call, peer: Peer) -> Reply {
-        match call {
-            Call::Release { refs } => match parse_all(&refs) {
-                Some(references) => self.release(Request { peer, references }),
-                None => refused("bad_request", "a reference is malformed"),
-            },
-            Call::Present { refs } => match parse_all(&refs) {
-                Some(references) => Reply::Answers(
-                    self.broker
-                        .present(&references)
-                        .into_iter()
-                        .map(|found| match found {
-                            Ok(true) => WireAnswer::Present,
-                            Ok(false) => WireAnswer::Absent,
-                            Err(answer) => answer.into(),
-                        })
-                        .collect(),
-                ),
-                None => refused("bad_request", "a reference is malformed"),
-            },
-            Call::Store {
-                reference,
-                value,
-                policy,
-                replace,
-            } => {
-                let value = value.map(Zeroizing::new);
-                let known = reference::parse(&reference);
-                let word = policy.as_deref().map(Policy::parse);
-                let (Ok(reference), false) = (known, word == Some(None)) else {
-                    return refused("bad_request", "a reference or a policy is malformed");
-                };
-                done(
-                    self.broker
-                        .store(&peer, &reference, value, word.flatten(), replace),
-                )
-            }
-            Call::Create => done(self.broker.create()),
-            Call::Open => done(self.broker.open()),
-            // Answered before the caller is looked at.
-            Call::Lock => refused("bad_request", "not understood"),
-            Call::Status => {
-                let status = self.broker.status();
-                Reply::Status(WireStatus {
-                    open: status.open,
-                    secrets: status.secrets,
-                    closes_in_s: status.closes_in.as_secs(),
-                    approvals: status
-                        .active
-                        .into_iter()
-                        .map(|one| WireApproval {
-                            reference: one.reference.to_string(),
-                            session: one.session_name,
-                            folder: one.folder,
-                            command: one.command,
-                            left_s: one.left.as_secs(),
-                        })
-                        .collect(),
-                })
-            }
+        stream.set_read_timeout(Some(REQUEST_TIME))?;
+        let (line, again) = lines.receive()?;
+        // Hidden before it sent this, so before any value is on its way.
+        if again != pid || !is_hidden(peer.process) {
+            return Ok(Served::of("hello", not_understood()));
         }
-    }
-
-    fn release(&self, request: Request) -> Reply {
-        let answers = if let Some(answers) = self.broker.known(&request) {
-            answers
-        } else {
-            let (reply, receive) = channel();
-            let sent = self
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .send(Waiting { request, reply });
-            match sent.ok().and_then(|()| receive.recv().ok()) {
-                Some(answers) => answers,
-                None => return refused("busy", "the agent is not asking"),
-            }
+        let Ok(call) = serde_json::from_slice::<Call>(&line) else {
+            return Ok(Served::of("unknown", not_understood()));
         };
-        Reply::Answers(answers.into_iter().map(Into::into).collect())
+        let op = call.name();
+        let seat = peer
+            .seat
+            .filter(|_| matches!(call, Call::Attach))
+            .map(|kind| (peer.clone(), kind));
+        let reply = self.call(call, &peer);
+        Ok(Served {
+            op,
+            seat: seat.filter(|_| matches!(reply, Reply::Done(true))),
+            reply,
+        })
     }
 }
 
@@ -350,26 +321,6 @@ fn take_batch(waiting: &mut Vec<Waiting>) -> Vec<Waiting> {
             one.request.peer.session == session && one.request.peer.purpose.folder == folder
         })
         .collect()
-}
-
-fn parse_all(refs: &[String]) -> Option<Vec<Reference>> {
-    refs.iter()
-        .map(|text| reference::parse(text).ok())
-        .collect()
-}
-
-fn done(result: Result<bool, String>) -> Reply {
-    match result {
-        Ok(done) => Reply::Done(done),
-        Err(detail) => refused("failed", &detail),
-    }
-}
-
-fn refused(code: &str, detail: &str) -> Reply {
-    Reply::Refused {
-        code: code.to_owned(),
-        detail: detail.to_owned(),
-    }
 }
 
 fn unknown_peer(error: &PeerError) -> Reply {

@@ -1,0 +1,152 @@
+//! The password: who gives it, and what it opens.
+
+use super::broker::{Broker, said};
+use super::peer::{Peer, Process, is_started_by_its_session};
+use super::vault::Wanted;
+use super::window::{PasswordFor, Prompter};
+use crate::safe::SafeError;
+use zeroize::Zeroizing;
+
+const PASSWORD_TRIES: u8 = 3;
+
+impl<P: Prompter> Broker<P> {
+    /// `password: None` asks for it.
+    pub fn create(&self, peer: &Peer, password: Option<Zeroizing<String>>) -> Result<bool, String> {
+        let _asking = self.ask_alone();
+        // Before asking for a password that would not be used.
+        if self.state().vault.exists() {
+            return Err(said(&SafeError::AlreadyExists));
+        }
+        let password = match password {
+            Some(password) if password.is_empty() => {
+                return Err("an empty password protects nothing".to_owned());
+            }
+            Some(password) => password,
+            None => match self.prompter.password(peer.session, &PasswordFor::Create)? {
+                Some(password) => password,
+                None => return Ok(false),
+            },
+        };
+        let now = (self.now)();
+        self.state()
+            .vault
+            .create(&password, now)
+            .map_err(|e| said(&e))?;
+        Ok(true)
+    }
+
+    /// Opens the index, the shared keys and those of the project `folder` is in.
+    pub fn open(&self, peer: &Peer) -> Result<bool, String> {
+        let _asking = self.ask_alone();
+        self.with_password(peer.session, &around(peer))
+    }
+
+    /// Whether the application that started `peer` may show, from now on, the questions of
+    /// its own session. `Ok(false)`: the operator said no.
+    ///
+    /// An application cannot be trusted with the password, so a window asks for it; and it
+    /// must have started azukari itself, or a program it runs could ask in its name.
+    pub fn attach(&self, peer: &Peer) -> Result<bool, String> {
+        if !is_started_by_its_session(peer) {
+            return Err(format!(
+                "only the application itself can attach, and {} did not start this",
+                peer.session_name
+            ));
+        }
+        let _asking = self.ask_alone();
+        let what = PasswordFor::Attach {
+            program: peer.session_name.clone(),
+        };
+        match self.prompter.password(peer.session, &what)? {
+            Some(password) => self.prove(peer, &password),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether this is the password. If so, it also opens what `open` does.
+    pub fn prove(&self, peer: &Peer, password: &str) -> Result<bool, String> {
+        let now = (self.now)();
+        match self.state().vault.unlock(password, &around(peer), now) {
+            Ok(()) => Ok(true),
+            Err(SafeError::WrongPassword) => Ok(false),
+            Err(error) => Err(said(&error)),
+        }
+    }
+
+    /// Asks for the password if something wanted is closed. `Ok(false)`: the operator
+    /// cancelled.
+    pub(super) fn ensure_open(&self, session: Process, wanted: &Wanted) -> Result<bool, String> {
+        {
+            let mut state = self.state();
+            self.tidy(&mut state);
+            state.vault.refresh().map_err(|e| said(&e))?;
+            if !state.vault.lacks(wanted) {
+                return Ok(true);
+            }
+        }
+        self.with_password(session, wanted)
+    }
+
+    fn with_password(&self, session: Process, wanted: &Wanted) -> Result<bool, String> {
+        let (names, new_projects) = {
+            let state = self.state();
+            if !state.vault.exists() {
+                return Err(said(&SafeError::NotFound));
+            }
+            let listed = wanted
+                .ids
+                .iter()
+                .filter_map(|id| state.vault.index()?.at(id).next());
+            let mut names: Vec<_> = listed.map(|one| one.details.title().to_owned()).collect();
+            names.sort();
+            names.dedup();
+            (names, state.vault.new_projects(wanted))
+        };
+        let mut wrong = None;
+        for tried in 1..=PASSWORD_TRIES {
+            let what = PasswordFor::Open {
+                wrong,
+                folder: wanted.folder.clone(),
+                names: names.clone(),
+                new_projects: new_projects.clone(),
+            };
+            let Some(password) = self.prompter.password(session, &what)? else {
+                return Ok(false);
+            };
+            let now = (self.now)();
+            match self.state().vault.unlock(&password, wanted, now) {
+                Ok(()) => return Ok(true),
+                Err(SafeError::WrongPassword) => wrong = Some(PASSWORD_TRIES - tried),
+                Err(error) => return Err(said(&error)),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the operator typed the password again, to do `what`.
+    pub(super) fn confirm_with_password(
+        &self,
+        session: Process,
+        what: &str,
+    ) -> Result<bool, String> {
+        let asked = PasswordFor::Confirm {
+            what: what.to_owned(),
+        };
+        let Some(password) = self.prompter.password(session, &asked)? else {
+            return Ok(false);
+        };
+        self.state().vault.accepts(&password).map_err(|e| said(&e))
+    }
+}
+
+/// The project `peer` is in, and the shared secrets.
+pub(super) fn around(peer: &Peer) -> Wanted {
+    Wanted {
+        folder: Some(peer.purpose.folder.clone()),
+        ..Wanted::default()
+    }
+}
+
+#[cfg(test)]
+#[path = "unlock_tests.rs"]
+mod tests;

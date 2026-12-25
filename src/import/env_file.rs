@@ -1,14 +1,14 @@
 //! `NAME=value` files (`.env`, a program's `secrets`), read strictly: a line whose value
 //! a shell or a dotenv reader could take in two ways is reported, never guessed.
 
-use super::document::{Document, Kind, Move, Skipped, plain_component};
-use crate::cli::is_env_name;
+use super::document::{Document, Kind, Move, Origin, Skipped, tidy};
 use crate::plaintext::looks_like_secret;
-use crate::reference::Reference;
+use crate::reference::is_variable;
+use crate::secret::Details;
 use crate::store::SecretValue;
 
-/// `service` names the references: `secret://SERVICE/NAME`.
-pub fn scan(text: &str, service: &str, only: &[String]) -> Document {
+/// `site` says what the keys are for.
+pub fn scan(text: &str, site: &str, only: &[String]) -> Document {
     let mut document = Document::new(Kind::EnvFile);
     let mut start = 0;
     for (index, line) in text.split_inclusive('\n').enumerate() {
@@ -45,17 +45,17 @@ pub fn scan(text: &str, service: &str, only: &[String]) -> Document {
             skip("the value is empty");
             continue;
         }
-        let Ok(wanted) = Reference::new(&plain_component(service), name) else {
-            skip("no reference can be made of its name");
-            continue;
-        };
         let from = line_start + offset;
         document.moves.push(Move {
             place,
-            variable: name.to_owned(),
-            wanted,
-            value: SecretValue::new(value.as_bytes().to_vec()),
+            details: tidy(Details {
+                site: site.to_owned(),
+                ..Details::for_variable(name)
+            }),
+            project: None,
+            origin: Origin::Text(SecretValue::new(value.as_bytes().to_vec())),
             range: from..from + raw.len(),
+            quoted: false,
         });
     }
     document
@@ -70,7 +70,7 @@ fn assignment(line: &str) -> Option<(&str, &str, usize)> {
         .strip_prefix("export ")
         .map_or(trimmed, str::trim_start);
     let (name, rest) = trimmed.split_once('=')?;
-    if !is_env_name(name) {
+    if !is_variable(name) {
         return None;
     }
     Some((name, rest.trim_end(), line.len() - rest.len()))

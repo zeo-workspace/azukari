@@ -1,7 +1,7 @@
 //! azukari's side of the socket, and starting the agent when there is none.
 
 use super::screen::screen_environment;
-use super::wire::{self, Call, Envelope, Reply};
+use super::wire::{self, Call, Hello, Lines, Reply};
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use std::io::{Error, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -9,7 +9,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use zeroize::Zeroizing;
 
 /// The password, the window and a second password can each take two minutes, and other
 /// requests may be ahead in the queue. The caller usually gives up earlier.
@@ -59,54 +58,83 @@ impl From<Error> for CallError {
 }
 
 /// Asks the running agent; with `start`, starts one first if needed.
-pub fn call(paths: &Paths, call: Call, start: bool) -> Result<Reply, CallError> {
-    let locks = matches!(call, Call::Lock);
-    let request = Envelope {
-        v: wire::VERSION,
-        call,
-    };
-    let (mut stream, seen) = match introduce(paths, &request, start) {
-        // It was ending (`azukari lock`) as this one connected, and has done nothing yet.
-        Err(CallError::Io(error)) if is_cut(&error) => introduce(paths, &request, start)?,
-        other => other?,
-    };
-    // Refused, or a lock, which needs no handshake.
-    let line = if let Some(go) = wire::go(&seen) {
-        wire::send(&mut stream, &go)?;
-        wire::receive(&stream)?.0
-    } else {
-        seen
-    };
-    if locks {
-        // Until the process is gone, so that what comes next finds none or a new one.
-        let _ = wire::receive(&stream);
-    }
-    parse(&line)
+pub fn call(paths: &Paths, call: &Call, start: bool) -> Result<Reply, CallError> {
+    Connection::new(paths, start)?.ask(call)
 }
 
-/// Connects, sends the request and waits until the agent has seen who asks.
-fn introduce(
-    paths: &Paths,
-    request: &Envelope,
-    start: bool,
-) -> Result<(UnixStream, Zeroizing<Vec<u8>>), CallError> {
-    let mut stream = match connect(&paths.socket) {
-        Ok(stream) => stream,
+/// Ends the agent, of whatever version, and waits until it is gone, so that what comes next
+/// finds none or a new one.
+pub fn lock(paths: &Paths) -> Result<Reply, CallError> {
+    let stream = connect_or_start(paths, false)?;
+    wire::send_json(&stream, &Hello::new(true))?;
+    let reply = parse(&wire::receive(&stream)?.0)?;
+    let _ = wire::receive(&stream);
+    Ok(reply)
+}
+
+/// A connection over which the agent has seen who asks. From here on, this process is hidden
+/// from others, and may hold values and passwords.
+#[derive(Debug)]
+pub struct Connection {
+    lines: Lines<UnixStream>,
+}
+
+impl Connection {
+    pub fn new(paths: &Paths, start: bool) -> Result<Self, CallError> {
+        match Self::introduce(paths, start) {
+            // It was ending (`azukari lock`) as this one connected, and has done nothing yet.
+            Err(CallError::Io(error)) if is_cut(&error) => Self::introduce(paths, start),
+            other => other,
+        }
+    }
+
+    fn introduce(paths: &Paths, start: bool) -> Result<Self, CallError> {
+        let stream = connect_or_start(paths, start)?;
+        // The agent reads who asks from /proc, which a process that is not dumpable hides
+        // from everyone.
+        let seen = {
+            let _readable = Readable::new()?;
+            wire::send_json(&stream, &Hello::new(false))?;
+            wire::receive(&stream)?.0
+        };
+        let Some(go) = wire::go(&seen) else {
+            return Err(CallError::Io(Error::other(match parse(&seen)? {
+                // What azukari 0.3 says to a line it does not know.
+                Reply::Refused { code, .. } if code == "bad_request" => {
+                    "the agent is another version; run azukari lock, then try again".to_owned()
+                }
+                Reply::Refused { detail, .. } => detail,
+                _ => "the agent answered another question".to_owned(),
+            })));
+        };
+        wire::send(&stream, &go)?;
+        let lines = Lines::new(stream);
+        Ok(Self { lines })
+    }
+
+    pub fn ask(&mut self, call: &Call) -> Result<Reply, CallError> {
+        wire::send_json(&self.lines.stream, call)?;
+        parse(&self.lines.receive()?.0)
+    }
+
+    /// For a seat, which says and hears more than one thing. The first question may have
+    /// come with the last reply.
+    pub fn into_lines(self) -> std::io::Result<Lines<UnixStream>> {
+        self.lines.stream.set_read_timeout(None)?;
+        Ok(self.lines)
+    }
+}
+
+fn connect_or_start(paths: &Paths, start: bool) -> Result<UnixStream, CallError> {
+    match connect(&paths.socket) {
+        Ok(stream) => Ok(stream),
         Err(error) if is_absent(&error) && start => {
             spawn(paths)?;
-            wait_for(&paths.socket)?
+            Ok(wait_for(&paths.socket)?)
         }
-        Err(error) if is_absent(&error) => return Err(CallError::NotRunning),
-        Err(error) => return Err(error.into()),
-    };
-    // The agent reads who asks from /proc, which a process that is not dumpable hides from
-    // everyone. No value is in memory yet; before one arrives, it is hidden again.
-    let seen = {
-        let _readable = Readable::new()?;
-        wire::send_json(&mut stream, request)?;
-        wire::receive(&stream)?.0
-    };
-    Ok((stream, seen))
+        Err(error) if is_absent(&error) => Err(CallError::NotRunning),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn parse(line: &[u8]) -> Result<Reply, CallError> {
