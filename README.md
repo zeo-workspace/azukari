@@ -52,7 +52,9 @@ server; resolving all of it would give each server every key.
 ## What you are asked
 
 Everything requested together is **one question**: who asks, in which folder, and for each key
-the exact command that would get it. You tick what to release and for how long.
+the exact command that would get it. You tick what to release and for how long. For a
+[kekkai](https://github.com/zeo-workspace/kekkai) jail it says first which program runs inside and
+where the jail sends the key; the jail's own options open with a click.
 
 | `--policy` | azukari asks |
 |---|---|
@@ -66,8 +68,7 @@ the exact command that would get it. You tick what to release and for how long.
   lead it to other code (`PATH`, `NODE_OPTIONS`, `npm_config_*`…). Change one and azukari asks
   again.
 - **It asks every time**, whatever the policy, when the command runs outside the project the key
-  belongs to, or when a [kekkai](https://github.com/zeo-workspace/kekkai) jail would send the key
-  to a host that is not among its `--hosts`.
+  belongs to, or when a kekkai jail would send the key to a host that is not among its `--hosts`.
 - **A package without an exact version** (`npx -y some-mcp`) starts unticked: approving it would
   also approve whatever is published tomorrow.
 - **A question you did not expect is the alarm.** Deny it, and look at what asked.
@@ -196,6 +197,10 @@ stdout  {"dismissed":true}
   `other_folder` (`place`), `other_hosts` (`hosts`, `own`), `no_version` (`package`) or `other_code`
   (`variables`). A removal has `removes` (`name`, `about`, `reference`, `place`, `shared`). Show the
   `text` of a `why` you do not know.
+- `command` is the whole command line. For a jail there is `jailed` too: `runs`, the program inside;
+  `jail`, the file of the jail; `hosts`, where it sends the value, which the program then never has
+  (empty: the program has it); and `options`. Show `runs` first, and never only the end of a line you
+  split yourself: `kekkai --exec /bin/x -- claude` runs `/bin/x`.
 - `over` means that nobody waits for that answer any more, and `dismissed` that the operator did
   not give the password: do not attach again by yourself. Any other end is the agent's own
   (`azukari lock`, an upgrade).
