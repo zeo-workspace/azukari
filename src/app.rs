@@ -3,7 +3,7 @@
 
 use crate::agent::client::Paths;
 use crate::agent::window::Prompter;
-use crate::agent::{attach, client, commands, server, watch};
+use crate::agent::{attach, client, commands, helper, server, watch};
 use crate::check::check;
 use crate::cli::{self, Mode, UsageError};
 use crate::exec::hand_over;
@@ -136,6 +136,12 @@ pub fn main_with<S: Keeper, P: Prompter + 'static>(store: &S, prompter: P) -> Ex
         Mode::Agent { background } => {
             return ExitCode::from(agent(background, prompter, &logger, level));
         }
+        Mode::Helper { parent, line } => {
+            let error = helper::become_program(parent, &line);
+            let detail = json!({"detail": error.to_string()});
+            logger.log(Level::Error, "helper_failed", detail);
+            return ExitCode::from(2);
+        }
         Mode::Tui { all } => {
             let paths = Paths::from_env(|name| std::env::var_os(name));
             return ExitCode::from(tui::run(paths.as_ref(), all, stdout, &logger));
@@ -231,6 +237,7 @@ pub fn run<S: Keeper>(
         | Mode::Tui { .. }
         | Mode::Attach
         | Mode::Agent { .. }
+        | Mode::Helper { .. }
         | Mode::Help
         | Mode::Version => Outcome::Exit(0),
     }

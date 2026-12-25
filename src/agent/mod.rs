@@ -10,6 +10,7 @@ pub mod client;
 pub mod commands;
 mod dialog;
 pub mod grants;
+pub mod helper;
 mod jail;
 mod manage;
 pub mod peer;

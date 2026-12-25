@@ -46,6 +46,12 @@ pub enum Mode {
     Agent {
         background: bool,
     },
+    /// What the agent starts goes through this first (`agent/helper.rs`). Not for the operator,
+    /// so the help does not have it.
+    Helper {
+        parent: u32,
+        line: Vec<OsString>,
+    },
     Help,
     Version,
 }
@@ -122,6 +128,10 @@ impl<I: Iterator<Item = OsString>> Args<I> {
 
     fn raw(&mut self) -> Option<(usize, OsString)> {
         self.rest.next().map(|(index, value)| (index + 1, value))
+    }
+
+    fn is_next(&mut self, text: &str) -> bool {
+        self.rest.peek().is_some_and(|(_, value)| value == text)
     }
 
     fn remaining(self) -> Vec<OsString> {
@@ -215,6 +225,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageErro
         "rm" => Ok(Mode::Safe(Command::Remove(only_operand(args, "rm")?))),
         "add" => parse_add(args),
         "edit" => parse_edit(args),
+        "agent" if args.is_next("--helper") => parse_helper(args),
         other => parse_plain(other, args),
     }
 }
@@ -322,6 +333,19 @@ fn parse_plain(
         "attach" => Mode::Attach,
         _ => Mode::Agent { background: first },
     })
+}
+
+/// `azukari agent --helper PARENT PROGRAM [ARG]...`
+fn parse_helper(mut args: Args<impl Iterator<Item = OsString>>) -> Result<Mode, UsageError> {
+    args.raw();
+    let (arg, parent) = args.raw().ok_or(UsageError::MissingValue("--helper"))?;
+    let parent = parent.to_str().and_then(|text| text.parse().ok());
+    let line = args.remaining();
+    match parent {
+        Some(_) if line.is_empty() => Err(UsageError::NoCommand),
+        Some(parent) => Ok(Mode::Helper { parent, line }),
+        None => Err(UsageError::ExtraArgument { arg }),
+    }
 }
 
 /// The one operand of a command without options.

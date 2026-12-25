@@ -4,7 +4,8 @@
 
 mod common;
 
-use common::home::{PASSWORD, SHOW, TYPED, TestHome, VALUE, complained, said};
+use common::home::{AZUKARI, PASSWORD, SHOW, TYPED, TestHome, VALUE, complained, said};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -120,6 +121,77 @@ fn lock_ends_the_agent_and_every_approval() {
     home.script(&["password wrong", "no"]);
     let out = home.exec(SHOW);
     assert_eq!((out.status.code(), said(&out)), (Some(2), String::new()));
+}
+
+/// The processes that were started with `variable` in their environment and run `program`.
+fn running(program: &str, variable: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let read = |name: &str| std::fs::read(entry.path().join(name)).unwrap_or_default();
+        let has = |bytes: &[u8], text: &str| bytes.split(|b| *b == 0).any(|t| t == text.as_bytes());
+        if has(&read("cmdline"), program) && has(&read("environ"), variable) {
+            found.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    found
+}
+
+fn until(what: &str, test: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if test() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("{what}");
+}
+
+/// The agent listens for a locked screen through two programs. They used to stay behind, two
+/// more after each lock.
+#[test]
+fn lock_ends_what_the_agent_started_too() {
+    let home = TestHome::with_key("helpers", &[]);
+    assert!(home.run(&["lock"]).status.success());
+    let bus = format!("unix:path={}", home.dir.join("bus").display());
+    let mut daemon = Command::new("/usr/bin/dbus-daemon")
+        .args(["--session", "--nofork", "--address", &bus])
+        .spawn()
+        .unwrap();
+    until("the bus starts", || home.dir.join("bus").exists());
+    home.script(&[TYPED]);
+    let variable = format!("DBUS_SESSION_BUS_ADDRESS={bus}");
+    let monitors = || running("/usr/bin/dbus-monitor", &variable).len();
+    let mut open = home.command(&["open"]);
+    let opened = open.env("DBUS_SESSION_BUS_ADDRESS", &bus).output().unwrap();
+    assert!(opened.status.success(), "{}", complained(&opened));
+    until("the agent listens", || monitors() > 0);
+    assert!(home.run(&["lock"]).status.success());
+    let left = std::panic::catch_unwind(|| until("nothing is left", || monitors() == 0));
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    left.unwrap();
+}
+
+/// A signal ends the agent without a word: what it started ends all the same.
+#[test]
+fn a_helper_ends_with_the_one_that_started_it() {
+    let sleeper = |parent: &str| format!("{AZUKARI} agent --helper {parent} /bin/sleep 47 & wait");
+    let mark = format!("AZUKARI_TEST_MARK={}", std::process::id());
+    let (name, value) = mark.split_once('=').unwrap();
+    let start = |parent: &str| {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &sleeper(parent)]).env(name, value);
+        shell.stderr(Stdio::null()).spawn().unwrap()
+    };
+    let mut shell = start("$$");
+    until("it starts", || !running("/bin/sleep", &mark).is_empty());
+    shell.kill().unwrap();
+    shell.wait().unwrap();
+    until("it ends", || running("/bin/sleep", &mark).is_empty());
+    // One whose agent is already gone does not start at all.
+    let mut shell = start("1");
+    assert!(shell.wait().unwrap().success());
+    assert_eq!(running("/bin/sleep", &mark), Vec::<String>::new());
 }
 
 /// What an operator's script does: the next command right after the lock.

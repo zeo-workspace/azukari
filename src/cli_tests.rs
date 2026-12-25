@@ -424,6 +424,22 @@ fn the_plain_commands_take_their_flags_and_nothing_else() {
         Mode::Agent { background: true }
     );
     assert_eq!(
+        mode(&["agent", "--helper", "7", "/bin/echo", "--json"]),
+        Mode::Helper {
+            parent: 7,
+            line: vec!["/bin/echo".into(), "--json".into()]
+        }
+    );
+    assert_eq!(
+        usage(&["agent", "--helper", "7"]),
+        UsageError::NoCommand,
+        "a helper has a program"
+    );
+    assert_eq!(
+        usage(&["agent", "--helper", "no", "/bin/echo"]),
+        UsageError::ExtraArgument { arg: 3 }
+    );
+    assert_eq!(
         usage(&["init", "--json"]),
         UsageError::UnknownOption { arg: 2 }
     );

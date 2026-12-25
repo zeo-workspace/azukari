@@ -155,7 +155,7 @@ fn installed(places: &[&str]) -> Option<PathBuf> {
 }
 
 pub fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = super::helper::command(program);
     command
         .env_clear()
         .envs(screen_environment())

@@ -10,7 +10,8 @@
 use crate::log::{Level, Logger};
 use serde_json::json;
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 
 const MONITOR: &str = "/usr/bin/dbus-monitor";
@@ -63,7 +64,11 @@ fn follow(bus: &Bus, close: &Close) -> std::io::Result<()> {
     let rules = bus.signals.iter().map(|(interface, member, _)| {
         format!("type='signal',interface='{interface}',member='{member}'")
     });
-    let mut command = Command::new(MONITOR);
+    let monitor = Path::new(MONITOR);
+    if !monitor.is_file() {
+        return Err(std::io::Error::other(format!("{MONITOR} is not installed")));
+    }
+    let mut command = super::helper::command(monitor);
     command
         .env_clear()
         .envs(super::screen::screen_environment())
