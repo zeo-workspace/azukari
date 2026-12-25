@@ -47,7 +47,7 @@ Run a command:
 Keep secrets:
   azukari tui [--answer-all]
   azukari init | open | lock | status [--json]
-  azukari list [--all] [--json]
+  azukari list [--all] [--json] [--if-open]
   azukari add [PLACE] [FIELD]... [--stdin] [--json] [--code-only] VARIABLE
   azukari edit [PLACE] [FIELD]... [--new-value] REF
   azukari rm REF
@@ -60,7 +60,7 @@ Keep secrets:
   open, lock      open it now; close it and revoke every approval
   status          what is open, and what is approved
   list            the secrets of this project and the shared ones, without values; --all:
-                  of every project
+                  of every project; --if-open: never ask for the password
   add             keep a value typed in a window, or read from --stdin, and print its
                   reference; --code-only prints the form that shows only the ID
   edit            change its fields, move it to PLACE, or type a --new-value

@@ -82,7 +82,10 @@ pub enum Call {
     Remove {
         id: Id,
     },
-    List,
+    List {
+        /// Do not ask for the password: a closed safe is an answer too.
+        if_open: bool,
+    },
     /// Which secrets had these `secret://` references.
     Was {
         old: Vec<String>,
@@ -119,7 +122,7 @@ impl Call {
             Self::Add { .. } => "add",
             Self::Edit { .. } => "edit",
             Self::Remove { .. } => "remove",
-            Self::List => "list",
+            Self::List { .. } => "list",
             Self::Was { .. } => "was",
             Self::Create { .. } => "create",
             Self::Open => "open",
@@ -197,6 +200,9 @@ pub struct WireSecret {
     pub details: Details,
     /// Its last day is over, by the clock that decides whether it is given out.
     pub expired: bool,
+    /// When the value it has now was stored, in Unix time: whoever took it before that has
+    /// another one.
+    pub value_since_s: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

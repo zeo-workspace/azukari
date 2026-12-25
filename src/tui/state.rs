@@ -411,7 +411,7 @@ impl App {
     #[allow(clippy::unused_self)] // Read as what the interface does next.
     fn reload(&self) -> Vec<Effect> {
         vec![
-            call(Call::List, What::List),
+            call(Call::List { if_open: false }, What::List),
             call(Call::Status, What::Status),
         ]
     }

@@ -120,7 +120,7 @@ azukari get REF
 azukari check [--json] [--env NAME]... [FILE]...
 azukari tui [--answer-all]
 azukari init | open | lock | status [--json]
-azukari list [--all] [--json]
+azukari list [--all] [--json] [--if-open]
 azukari add [PLACE] [FIELD]... [--stdin] [--json] [--code-only] VARIABLE
 azukari edit [PLACE] [FIELD]... [--new-value] REF
 azukari rm REF
@@ -206,6 +206,12 @@ stdout  {"dismissed":true}
   (`azukari lock`, an upgrade).
 - The application gets the questions of **its own session** only, and never the password: that is
   always asked in azukari's window. When it closes, windows are used again.
+
+A command keeps the value it started with. To say when that is an old one, compare `value_since_s` in
+`azukari list --all --json --if-open` (when the value was stored; a new name or note does not count)
+with what it was at the start. `--if-open` never asks for the password: a closed safe is the reason
+`safe_closed` and exit code 2. Ask again when something changes in the folder that
+`azukari status --json` calls `kept_in`.
 
 ## Security model
 

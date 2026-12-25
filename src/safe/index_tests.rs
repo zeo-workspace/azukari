@@ -28,9 +28,14 @@ fn the_index_follows_the_compartments() {
         .set_places(vec![place("0000000a", "/w"), place("0000000b", "/w/in")])
         .unwrap();
     let mut set = |place: &str, secrets: &[(&str, &str)]| {
-        let secrets = secrets.iter().map(|(which, name)| (id(which), named(name)));
+        let secrets = secrets.iter().map(|(which, name)| Listed {
+            id: id(which),
+            place: id(place),
+            details: named(name),
+            value_since: None,
+        });
         index
-            .set_secrets(&id(place), "print".into(), secrets.collect())
+            .set_secrets(&id(place), "print".into(), secrets)
             .unwrap();
     };
     set("0000000a", &[("00000001", "b")]);

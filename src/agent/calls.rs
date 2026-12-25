@@ -84,11 +84,12 @@ impl<P: Prompter> Agent<P> {
                 },
             )),
             Call::Remove { id } => done(self.broker.remove(peer, &id)),
-            Call::List => match self.broker.list(peer) {
+            Call::List { if_open } => match self.broker.list(peer, if_open) {
                 Ok(Some(listing)) => Reply::Listing {
                     places: listing.places,
                     secrets: listing.secrets,
                 },
+                Ok(None) if if_open => refused("safe_closed", "the safe is closed"),
                 Ok(None) => Reply::Done(false),
                 Err(detail) => refused("failed", &detail),
             },

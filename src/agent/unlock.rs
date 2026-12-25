@@ -98,15 +98,15 @@ impl<P: Prompter> Broker<P> {
     /// Asks for the password if something wanted is closed. `Ok(false)`: the operator
     /// cancelled.
     pub(super) fn ensure_open(&self, session: Process, wanted: &Wanted) -> Result<bool, String> {
-        {
-            let mut state = self.state();
-            self.tidy(&mut state);
-            state.vault.refresh().map_err(|e| said(&e))?;
-            if !state.vault.lacks(wanted) {
-                return Ok(true);
-            }
-        }
-        self.with_password(session, wanted)
+        Ok(self.has_open(wanted)? || self.with_password(session, wanted)?)
+    }
+
+    /// Whether everything wanted is open now, with what `KeePassXC` changed in it.
+    pub(super) fn has_open(&self, wanted: &Wanted) -> Result<bool, String> {
+        let mut state = self.state();
+        self.tidy(&mut state);
+        state.vault.refresh().map_err(|e| said(&e))?;
+        Ok(!state.vault.lacks(wanted))
     }
 
     fn with_password(&self, session: Process, wanted: &Wanted) -> Result<bool, String> {

@@ -53,6 +53,8 @@ fn status_shows_what_is_open_and_what_can_be_released_without_asking() {
     let nowhere = paths("/no/such/file");
     assert!(status(None, false, &nowhere).starts_with("No safe yet."));
     assert!(status(None, true, &nowhere).contains("\"exists\":false"));
+    let json: Value = serde_json::from_str(&status(None, true, &nowhere)).unwrap();
+    assert_eq!(json["kept_in"], "/no/such/compartments");
 }
 
 #[test]
@@ -89,6 +91,7 @@ fn listing() -> (Vec<WirePlace>, Vec<WireSecret>) {
         place: id(place),
         details,
         expired: false,
+        value_since_s: Some(1_798_184_949),
     };
     let dns = Details {
         name: "DNS of example.com".into(),
@@ -125,6 +128,7 @@ fn the_list_shows_this_project_and_the_shared_keys() {
     assert_eq!(json["secrets"].as_array().unwrap().len(), 1);
     assert_eq!(json["secrets"][0]["code"], "[azukari:k7m2q9x4]");
     assert_eq!(json["secrets"][0]["expired"], false);
+    assert_eq!(json["secrets"][0]["value_since_s"], 1_798_184_949);
     assert_eq!(json["places"][1]["here"], true);
     secrets[0].expired = true;
     let text = list(&places, &secrets, false, false);

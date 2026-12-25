@@ -401,8 +401,17 @@ fn the_plain_commands_take_their_flags_and_nothing_else() {
         (&["lock"][..], Command::Lock),
         (&["status", "--json"][..], Command::Status { json: true }),
         (
+            &["list", "--json", "--if-open"][..],
+            Command::List {
+                json: true,
+                all: false,
+                if_open: true,
+            },
+        ),
+        (
             &["list", "--all"][..],
             Command::List {
+                if_open: false,
                 json: false,
                 all: true,
             },

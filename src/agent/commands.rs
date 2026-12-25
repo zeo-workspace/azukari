@@ -23,8 +23,15 @@ pub enum Command {
     Init,
     Open,
     Lock,
-    Status { json: bool },
-    List { json: bool, all: bool },
+    Status {
+        json: bool,
+    },
+    List {
+        json: bool,
+        all: bool,
+        /// Never ask for the password.
+        if_open: bool,
+    },
     Add(Add),
     Edit(Edit),
     Remove(OsString),
@@ -99,7 +106,8 @@ fn execute(
         Command::Status { .. } => call(paths, &Call::Status, false),
         Command::Init => call(paths, &Call::Create { password: None }, true),
         Command::Open => call(paths, &Call::Open, true),
-        Command::List { .. } => call(paths, &Call::List, true),
+        // An agent started for this would have nothing open.
+        Command::List { if_open, .. } => call(paths, &Call::List { if_open: *if_open }, !*if_open),
         Command::Add(add) => store(add, new_secret(add)?, paths),
         Command::Edit(edit) => {
             let request = Call::Edit {
@@ -125,8 +133,11 @@ fn execute(
         (Command::Status { json }, Err(CallError::NotRunning)) => {
             Ok(show::status(None, *json, paths))
         }
-        (Command::List { json, all }, Ok(Reply::Listing { places, secrets })) => {
+        (Command::List { json, all, .. }, Ok(Reply::Listing { places, secrets })) => {
             Ok(show::list(&places, &secrets, *json, *all))
+        }
+        (Command::List { if_open: true, .. }, Err(CallError::NotRunning)) => {
+            Err(Some(failure("safe_closed", "the safe is closed")))
         }
         (Command::Add(add), Ok(Reply::Stored(stored))) => match stored.as_slice() {
             [(id, new)] => {

@@ -34,6 +34,7 @@ fn app(count: usize) -> App {
                 ..Details::for_variable(&format!("KEY_{at:03}"))
             },
             expired: at == 3,
+            value_since_s: None,
         })
         .collect();
     let place = Place {

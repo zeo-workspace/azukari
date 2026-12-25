@@ -5,7 +5,7 @@ use super::commands::Command;
 use super::wire::{WirePlace, WireSecret, WireStatus};
 use crate::check::escape;
 use crate::reference::Reference;
-use crate::safe::ring::Place;
+use crate::safe::ring::{self, Place};
 use crate::secret::Policy;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -52,6 +52,7 @@ pub fn status(status: Option<&WireStatus>, json: bool, paths: &Paths) -> String 
         return line(&json!({
             "safe": paths.safe.display().to_string(),
             "exists": exists,
+            "kept_in": ring::folder_of(&paths.safe),
             "running": status.is_some(),
             "status": status,
         }));

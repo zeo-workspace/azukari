@@ -21,6 +21,8 @@ pub struct Listed {
     pub id: Id,
     pub place: Id,
     pub details: Details,
+    /// [`Compartment::value_since`].
+    pub value_since: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -117,7 +119,15 @@ impl Index {
         self.set_secrets(
             compartment.id(),
             compartment.fingerprint(),
-            compartment.secrets(),
+            compartment
+                .secrets()
+                .into_iter()
+                .map(|(id, details)| Listed {
+                    value_since: compartment.value_since(&id),
+                    place: compartment.id().clone(),
+                    id,
+                    details,
+                }),
         )
     }
 
@@ -125,18 +135,12 @@ impl Index {
         &mut self,
         place: &Id,
         fingerprint: String,
-        secrets: Vec<(Id, Details)>,
+        secrets: impl Iterator<Item = Listed>,
     ) -> Result<(), SafeError> {
         self.update(|contents| {
             contents.seen.insert(place.clone(), fingerprint);
             contents.secrets.retain(|listed| listed.place != *place);
-            contents
-                .secrets
-                .extend(secrets.into_iter().map(|(id, details)| Listed {
-                    id,
-                    place: place.clone(),
-                    details,
-                }));
+            contents.secrets.extend(secrets);
             contents.secrets.sort_by(|a, b| {
                 (a.details.title().to_lowercase(), &a.id)
                     .cmp(&(b.details.title().to_lowercase(), &b.id))

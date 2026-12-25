@@ -291,12 +291,12 @@ fn parse_plain(
 ) -> Result<Mode, UsageError> {
     let known: &[&str] = match name {
         "status" => &["--json"],
-        "list" => &["--json", "--all"],
+        "list" => &["--json", "--all", "--if-open"],
         "agent" => &["--background"],
         "tui" => &["--answer-all"],
         _ => &[],
     };
-    let mut given = [false; 2];
+    let mut given = [false; 3];
     while let Some((at, arg)) = args.step() {
         let Arg::Option(option, inline) = arg else {
             return Err(UsageError::ExtraArgument { arg: at });
@@ -307,7 +307,7 @@ fn parse_plain(
             None => return Err(UsageError::UnknownOption { arg: at }),
         }
     }
-    let [first, second] = given;
+    let [first, second, third] = given;
     Ok(match name {
         "init" => Mode::Safe(Command::Init),
         "open" => Mode::Safe(Command::Open),
@@ -316,6 +316,7 @@ fn parse_plain(
         "list" => Mode::Safe(Command::List {
             json: first,
             all: second,
+            if_open: third,
         }),
         "tui" => Mode::Tui { all: first },
         "attach" => Mode::Attach,

@@ -169,6 +169,43 @@ fn an_entry_written_by_hand_gets_an_id_and_what_it_lacks() {
 }
 
 #[test]
+fn a_value_is_as_old_as_its_last_change_whatever_else_changed() {
+    let mut one = new_one("compartment-since");
+    let which = id("k7m2q9x4");
+    one.add(&which, &full(), "v").unwrap();
+    // As if it had been stored on `day` of a month long past.
+    let on = |one: &mut Compartment, day: &str| {
+        let day = Day::parse(day).unwrap().end();
+        let key = one.only(&which).unwrap().id();
+        let change = |database: &mut Database| {
+            database.entry_mut(key)?.times.last_modification = Some(day);
+            Some(())
+        };
+        one.file.change(change).unwrap();
+        day.and_utc().timestamp()
+    };
+    let first = on(&mut one, "2020-01-01");
+    assert_eq!(one.value_since(&which), Some(first));
+    let mut new = full();
+    for (day, note) in [("2020-01-02", "a"), ("2020-01-03", "b")] {
+        new.note = note.into();
+        one.edit(&which, &new, None).unwrap();
+        on(&mut one, day);
+    }
+    assert_eq!(again(&one).value_since(&which), Some(first), "only notes");
+    one.edit(&which, &new, Some("w")).unwrap();
+    let second = on(&mut one, "2020-01-04");
+    one.edit(&which, &full(), None).unwrap();
+    on(&mut one, "2020-01-05");
+    assert_eq!(one.value_since(&which), Some(second));
+    // Back to the first value: it was away meanwhile.
+    one.edit(&which, &full(), Some("v")).unwrap();
+    let third = on(&mut one, "2020-01-06");
+    assert_eq!(again(&one).value_since(&which), Some(third));
+    assert_eq!(one.value_since(&id("00000009")), None);
+}
+
+#[test]
 fn the_same_value_for_the_same_variable_is_the_same_secret() {
     let mut one = new_one("compartment-same");
     one.add(&id("k7m2q9x4"), &full(), "v").unwrap();

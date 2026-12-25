@@ -38,6 +38,7 @@ fn secret(own: &str, place: &str, variable: &str, service: &str) -> WireSecret {
             ..Details::for_variable(variable)
         },
         expired: false,
+        value_since_s: None,
     }
 }
 

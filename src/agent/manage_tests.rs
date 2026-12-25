@@ -102,7 +102,7 @@ fn a_change_is_shown_before_it_is_made() {
     let edit = change(&scene.ids[0], looser);
     assert_eq!(scene.broker.edit(&me, &edit), Ok(false));
     let details = |scene: &Scene| {
-        let listing = scene.broker.list(&here("azukari")).unwrap().unwrap();
+        let listing = scene.broker.list(&here("azukari"), false).unwrap().unwrap();
         listing.secrets[0].details.clone()
     };
     assert_eq!(details(&scene).policy, Policy::Each);
@@ -191,7 +191,7 @@ fn the_list_names_every_secret_and_says_what_is_open() {
     scene.passwords(&[Some(PASSWORD)]);
     let mut inside = here("azukari");
     inside.purpose.folder = "/work/src".into();
-    let listing = scene.broker.list(&inside).unwrap().unwrap();
+    let listing = scene.broker.list(&inside, false).unwrap().unwrap();
     let mut places: Vec<_> = listing
         .places
         .iter()
@@ -231,4 +231,17 @@ fn an_old_reference_finds_its_secret_with_one_password_for_the_rest() {
     assert_eq!(known, [found, None]);
     let more = vec![new(home, "B", Some("v"))];
     assert!(scene.broker.add(&here("import"), more).unwrap().is_some());
+}
+
+/// A program that watches the safe may ask as often as it likes: nobody sees a window for it.
+#[test]
+fn a_list_of_what_is_open_never_asks() {
+    let scene = scene("manage-if-open", &[("A", Policy::Session)]);
+    let me = here("zeo");
+    assert!(scene.broker.list(&me, true).unwrap().is_none());
+    scene.passwords(&[Some(PASSWORD)]);
+    let asked = scene.broker.list(&me, false).unwrap().unwrap();
+    let open = scene.broker.list(&me, true).unwrap().unwrap();
+    assert_eq!(open.secrets, asked.secrets);
+    assert!(open.secrets[0].value_since_s.is_some());
 }

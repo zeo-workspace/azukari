@@ -39,6 +39,7 @@ fn without_a_safe_only_init_starts_an_agent() {
         Command::List {
             json: false,
             all: false,
+            if_open: false,
         },
         Command::Add(add("KEY")),
         Command::Remove("[azukari:k7m2q9x4]".into()),
@@ -72,6 +73,19 @@ fn a_bad_field_or_reference_is_refused_without_quoting_it() {
         log.contains("malformed_reference") && !log.contains("ghp"),
         "{log}"
     );
+}
+
+#[test]
+fn a_list_of_what_is_open_starts_no_agent() {
+    let paths = paths("commands-if-open");
+    std::fs::write(&paths.safe, "").unwrap();
+    let list = Command::List {
+        json: true,
+        all: true,
+        if_open: true,
+    };
+    let log = refused(&list, Some(&paths));
+    assert!(log.contains("safe_closed"), "{log}");
 }
 
 #[test]

@@ -233,7 +233,7 @@ fn an_application_said_no_to_is_told_by_the_end() {
 #[test]
 fn an_application_that_calls_loses_its_seat() {
     seated(SeatKind::Application, false, |seats, client| {
-        let call = Call::List;
+        let call = Call::List { if_open: false };
         client.say(&FromSeat::Call { n: 1, call });
         assert!(client.0.receive().is_err());
         assert_eq!(seats.confirm(&change(own())), Err(WINDOW.to_owned()));

@@ -204,8 +204,8 @@ impl Ring {
     /// The path is made from the ID and never read from the entry: what the entry says is
     /// for `KeePassXC`.
     fn path_of(&self, id: &Id) -> Result<PathBuf, SafeError> {
-        let folder = self.file.path().parent().ok_or(SafeError::NotFound)?;
-        Ok(folder.join(FOLDER).join(format!("{id}.kdbx")))
+        let folder = folder_of(self.file.path()).ok_or(SafeError::NotFound)?;
+        Ok(folder.join(format!("{id}.kdbx")))
     }
 
     fn held(&self) -> Vec<Held> {
@@ -216,6 +216,11 @@ impl Ring {
             .filter_map(|entry| held(&entry))
             .collect()
     }
+}
+
+/// Where the compartments of a safe are: what changes there may be a secret.
+pub fn folder_of(safe: &Path) -> Option<PathBuf> {
+    Some(safe.parent()?.join(FOLDER))
 }
 
 /// An entry azukari made; the operator may have others there for `KeePassXC`.

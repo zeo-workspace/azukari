@@ -20,7 +20,7 @@ use crate::reference::{Id, is_variable};
 use crate::secret::{self, Day, Details, Policy};
 use crate::store::SecretValue;
 use keepass::Database;
-use keepass::db::{EntryId, EntryMut, EntryRef, GroupId, Times, fields};
+use keepass::db::{Entry, EntryId, EntryMut, EntryRef, GroupId, History, Times, fields};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -99,6 +99,26 @@ impl Compartment {
         self.only(id)?
             .get_password()
             .map(|value| SecretValue::new(value.as_bytes().to_vec()))
+    }
+
+    /// When the value it has now was stored, in seconds of Unix time. A new name or note does
+    /// not count: the history of the entry, which `KeePassXC` writes too, has the value.
+    pub fn value_since(&self, id: &Id) -> Option<i64> {
+        let entry = self.only(id)?;
+        let mut before: Vec<_> = entry
+            .history
+            .iter()
+            .flat_map(History::get_entries)
+            .collect();
+        // The two programs keep them in opposite orders.
+        before.sort_by_key(|old| std::cmp::Reverse(old.times.last_modification));
+        let same = |old: &&&Entry| old.get_password() == entry.get_password();
+        let first = before.iter().take_while(same).last();
+        first
+            .map_or(entry.times.last_modification, |old| {
+                old.times.last_modification
+            })
+            .map(|at| at.and_utc().timestamp())
     }
 
     /// The secret that already holds this value for this variable.

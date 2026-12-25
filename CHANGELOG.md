@@ -37,6 +37,9 @@ project.
   interface. The operator allows it with the password, which the application never sees and which
   is asked for with the first question, not before. What azukari says comes in
   English and as data, so the application can word it in its operator's language.
+- **An application can tell when a command it started has an old value**: the JSON of `azukari list`
+  says since when each value is the one stored (`value_since_s`), `--if-open` never asks for the
+  password, and `azukari status --json` says which folder to watch (`kept_in`).
 - **GTK 4 windows** on GNOME, beside the Kirigami ones on Plasma.
 - **azukari understands the command line of kekkai** (and of ai-jail). The question shows first the
   program that runs inside the jail and where the jail sends the key; the jail's own options, some

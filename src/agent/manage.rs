@@ -179,10 +179,16 @@ impl<P: Prompter> Broker<P> {
     }
 
     /// Every secret, without values, and every place. Opens the index if it is closed.
-    /// `None`: the operator cancelled.
-    pub fn list(&self, peer: &Peer) -> Result<Option<Listing>, String> {
-        let _asking = self.ask_alone();
-        if !self.ensure_open(peer.session, &around(peer))? {
+    /// `None`: the operator cancelled, or it is closed and only `if_open` was asked for.
+    pub fn list(&self, peer: &Peer, if_open: bool) -> Result<Option<Listing>, String> {
+        // One that asks nothing does not wait for the question on the screen either.
+        let _asking = (!if_open).then(|| self.ask_alone());
+        let open = if if_open {
+            self.has_open(&Wanted::default())?
+        } else {
+            self.ensure_open(peer.session, &around(peer))?
+        };
+        if !open {
             return Ok(None);
         }
         let state = self.state();
@@ -193,14 +199,14 @@ impl<P: Prompter> Broker<P> {
             .project_of(&peer.purpose.folder)
             .map(|place| place.id.clone());
         let now = Times::now();
-        let is_open = |id: &Id| state.vault.open_places().any(|(place, _)| place.id == *id);
+        let has_place = |id: &Id| state.vault.open_places().any(|(place, _)| place.id == *id);
         Ok(Some(Listing {
             places: index
                 .places()
                 .iter()
                 .map(|place| WirePlace {
                     place: place.clone(),
-                    open: is_open(&place.id),
+                    open: has_place(&place.id),
                     here: here.as_ref() == Some(&place.id),
                 })
                 .collect(),
@@ -212,6 +218,7 @@ impl<P: Prompter> Broker<P> {
                     place: listed.place.clone(),
                     details: listed.details.clone(),
                     expired: listed.details.has_expired(now),
+                    value_since_s: listed.value_since,
                 })
                 .collect(),
         }))
