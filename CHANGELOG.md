@@ -42,6 +42,7 @@ project.
 - **`--optional NAME`, a key the command can start without.** It is `--env NAME`, and when you release
   another key and not this one, the command starts without the variable. Before, one box left empty
   stopped the whole command. The question says on that row whether the command starts without it.
+- **Every key that was missing is named** when a command does not start, not the first one alone.
 - **An application can tell when a command it started has an old value**: the JSON of `azukari list`
   says since when each value is the one stored (`value_since_s`), `--if-open` never asks for the
   password, and `azukari status --json` says which folder to watch (`kept_in`).

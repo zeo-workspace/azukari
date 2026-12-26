@@ -407,22 +407,29 @@ fn resolve_each_once<S: SecretStore>(
     };
     let some_released = answers.iter().any(Result::is_ok);
     let mut values = BTreeMap::new();
+    let mut unresolved = Vec::new();
     for ((name, reference), answer) in wanted.into_iter().zip(answers) {
         match answer {
             Ok(value) => {
                 values.insert(reference, value);
             }
             Err(Reason::Store(StoreError::Denied)) if some_released && is_optional(&reference) => {}
-            Err(reason) => {
-                return Err(Failure::Unresolved {
-                    var: name.to_string_lossy().into_owned(),
-                    reference,
-                    reason,
-                });
-            }
+            Err(reason) => unresolved.push(Failure::Unresolved {
+                var: name.to_string_lossy().into_owned(),
+                reference,
+                reason,
+            }),
         }
     }
-    Ok(values)
+    // The caller logs the one it is handed. The others are told here, or a person who
+    // refused three reads the name of one.
+    let Some(last) = unresolved.pop() else {
+        return Ok(values);
+    };
+    for failure in &unresolved {
+        failure.log(logger);
+    }
+    Err(last)
 }
 
 pub fn elapsed_ms(started: Instant) -> u64 {

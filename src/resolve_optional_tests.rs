@@ -58,6 +58,23 @@ fn a_no_to_everything_starts_nothing() {
 }
 
 #[test]
+fn every_variable_that_was_refused_is_named() {
+    let (result, log) = plan(
+        &Case {
+            names: &["SHOP", "OTHER"],
+            optional: &["SHOP", "OTHER"],
+            vars: &[("SHOP", REFUSED), ("OTHER", "[azukari:ref0sed1]")],
+            ..Case::default()
+        },
+        &with_a_refusal().with_error("[azukari:ref0sed1]", StoreError::Denied),
+    );
+    let told: Vec<&str> = log.lines().filter(|l| l.contains("unresolved")).collect();
+    assert_eq!(told.len(), 2, "{log}");
+    assert!(told[0].contains("\"SHOP\"") && told[1].contains("\"OTHER\""));
+    assert_eq!(reason(result).0, "OTHER");
+}
+
+#[test]
 fn a_needed_variable_is_never_left_out() {
     for (optional, vars) in [
         (&["FIGMA"][..], &[("FIGMA", FIGMA), ("SHOP", REFUSED)][..]),
