@@ -1,6 +1,9 @@
 //! A home of its own for each test, with its own agent and safe. Only the operator is
 //! scripted (`fixture::Script`).
 
+// Up to Rust 1.98 `allow-unwrap-in-tests` does not reach the helpers of a test.
+#![allow(clippy::unwrap_used)]
+
 use super::text;
 use std::io::Write;
 use std::path::{Path, PathBuf};
