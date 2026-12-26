@@ -285,6 +285,7 @@ fn ask(n: u64) -> ToSeat {
             lines: Vec::new(),
             action: "Remove".to_owned(),
             removes: None,
+            edits: None,
         }),
     }
 }

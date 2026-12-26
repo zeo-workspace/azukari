@@ -1,83 +1,13 @@
 //! The password window: pinentry, the program GPG uses, spoken to in its own line protocol.
 
+use super::language::Language;
 use super::screen::{ANSWER_TIME, command, end, line_to_window};
 use super::window::PasswordFor;
-use crate::check::escape as visible;
+use super::words;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use zeroize::Zeroizing;
-
-/// The title, the text, the word beside the field, and whether to type it twice.
-pub fn words(what: &PasswordFor) -> (&'static str, String, &'static str, bool) {
-    match what {
-        PasswordFor::Create => (
-            "New safe",
-            "Choose the password of azukari's new safe.\nNobody can recover it for you: keep a \
-             copy with your other important passwords."
-                .to_owned(),
-            "Password:",
-            true,
-        ),
-        PasswordFor::Open {
-            wrong,
-            folder,
-            names,
-            new_projects,
-            attaches,
-        } => {
-            let mut lines = vec![first_line(*wrong)];
-            if !names.is_empty() {
-                lines.push(format!("For: {}", visible(&names.join(", "))));
-            }
-            for folder in new_projects {
-                let folder = visible(&folder.display().to_string());
-                lines.push(format!("To make the safe of a new project: {folder}"));
-            }
-            if let Some(folder) = folder.as_ref().filter(|_| new_projects.is_empty()) {
-                lines.push(format!("In: {}", visible(&folder.display().to_string())));
-            }
-            if let Some(program) = attaches {
-                lines.push(attached(program));
-            }
-            ("Open the safe", lines.join("\n"), "Password:", false)
-        }
-        PasswordFor::Confirm { what } => (
-            "Confirm",
-            format!("The safe's password, to {}.", visible(what)),
-            "Password:",
-            false,
-        ),
-        PasswordFor::Attach { program, wrong } => (
-            "Let an application ask",
-            format!("{}\n{}", first_line(*wrong), attached(program)),
-            "Password:",
-            false,
-        ),
-        PasswordFor::NewValue { name } => (
-            "New value",
-            format!("The value to keep as {}.", visible(name)),
-            "Value:",
-            false,
-        ),
-    }
-}
-
-fn first_line(wrong: Option<u8>) -> String {
-    match wrong {
-        None => "Password of azukari's safe.".to_owned(),
-        Some(left) => format!("Wrong password. Tries left: {left}."),
-    }
-}
-
-/// What the password lets an application do.
-fn attached(program: &str) -> String {
-    format!(
-        "From now on {0} itself asks you before a command it starts gets a secret, and passes \
-         on your answer. Until {0} is closed.",
-        visible(program)
-    )
-}
 
 #[expect(
     clippy::disallowed_methods,
@@ -87,7 +17,13 @@ pub fn ask_password(
     pinentry: &Path,
     what: &PasswordFor,
 ) -> Result<Option<Zeroizing<String>>, String> {
-    let (title, text, prompt, repeat) = words(what);
+    let language = Language::of_the_desktop();
+    let words::Password {
+        title,
+        text,
+        prompt,
+        repeat,
+    } = words::password(what, language);
     let (input, theirs) = line_to_window()?;
     let (output, their_answers) = line_to_window()?;
     let mut child = command(pinentry)
@@ -105,8 +41,10 @@ pub fn ask_password(
         // Without it, a password left on screen holds every later request.
         let _ = talk.say(&format!("SETTIMEOUT {}", ANSWER_TIME.as_secs()));
         if repeat {
-            talk.say("SETREPEAT Again:")?;
-            talk.say("SETREPEATERROR The two are not equal")?;
+            let again = language.pick("Again:", "De novo:");
+            let unequal = language.pick("The two are not equal", "As duas não são iguais");
+            talk.say(&format!("SETREPEAT {again}"))?;
+            talk.say(&format!("SETREPEATERROR {unequal}"))?;
         }
         talk.say("GETPIN")
     })();

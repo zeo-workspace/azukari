@@ -83,7 +83,7 @@ Kirigami.AbstractApplicationWindow {
                     level: 2
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
-                    text: win.request.title
+                    text: win.request.heading
                 }
 
                 QQC2.Label {
@@ -91,7 +91,7 @@ Kirigami.AbstractApplicationWindow {
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     opacity: 0.7
-                    text: "Asked by " + win.request.program
+                    text: win.request.asked_by
                 }
             }
         }
@@ -129,11 +129,11 @@ Kirigami.AbstractApplicationWindow {
             QQC2.Label {
                 Layout.fillWidth: true
                 opacity: 0.7
-                text: "Cancelled in " + win.left + " s without an answer"
+                text: win.request.words.cancelled.replace("%1", win.left)
             }
 
             QQC2.Button {
-                text: "Cancel"
+                text: win.request.words.cancel
                 icon.name: "dialog-cancel"
                 focus: true
                 Component.onCompleted: forceActiveFocus()

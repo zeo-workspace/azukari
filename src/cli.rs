@@ -5,12 +5,14 @@
 //! option was expected would otherwise be copied into the MCP client's log (review L4).
 
 mod fields;
+mod names;
 
 use crate::agent::commands::Command;
 use crate::import::Request;
 use crate::log::Level;
 use crate::reference::is_variable;
 use fields::Fields;
+use names::{Kind, Names};
 use std::ffi::{OsStr, OsString};
 use std::iter::Peekable;
 use std::path::PathBuf;
@@ -18,9 +20,11 @@ use std::path::PathBuf;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// `names` are `--env` variables, resolved into the environment; `fds` are `--fd`
-    /// variables, resolved into a memfd. Nothing else is resolved (review H2).
+    /// variables, resolved into a memfd. Nothing else is resolved (review H2). `optional` are
+    /// the ones of `names` that `--optional` named: the command can start without them.
     Exec {
         names: Vec<OsString>,
+        optional: Vec<OsString>,
         fds: Vec<OsString>,
         command: Vec<OsString>,
     },
@@ -178,30 +182,6 @@ fn flag(at: usize, inline: Option<&String>) -> Result<bool, UsageError> {
     }
 }
 
-/// The names given with `--env` and `--fd`, each at most once across both.
-#[derive(Default)]
-struct Names {
-    env: Vec<OsString>,
-    fds: Vec<OsString>,
-}
-
-impl Names {
-    fn add(&mut self, fd: bool, (arg, name): (usize, OsString)) -> Result<(), UsageError> {
-        if !name.to_str().is_some_and(is_variable) {
-            return Err(UsageError::BadName { arg });
-        }
-        if self.env.contains(&name) || self.fds.contains(&name) {
-            return Err(UsageError::DuplicateName { arg });
-        }
-        if fd {
-            self.fds.push(name);
-        } else {
-            self.env.push(name);
-        }
-        Ok(())
-    }
-}
-
 const SUBCOMMANDS: [&str; 14] = [
     "check", "get", "import", "init", "open", "lock", "status", "list", "add", "edit", "rm",
     "agent", "tui", "attach",
@@ -230,7 +210,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageErro
     }
 }
 
-/// `azukari [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...`, and `--headers`.
+/// `azukari [--env NAME | --optional NAME | --fd NAME]... [--] COMMAND [ARG]...`, and
+/// `--headers`.
 fn parse_launch(mut args: Args<impl Iterator<Item = OsString>>) -> Result<Mode, UsageError> {
     let mut names = Names::default();
     while let Some((arg, value)) = args.raw() {
@@ -245,8 +226,11 @@ fn parse_launch(mut args: Args<impl Iterator<Item = OsString>>) -> Result<Mode, 
             None => (option, None),
         };
         match (name, &inline) {
-            ("--env", _) => names.add(false, args.value("--env", arg, inline)?)?,
-            ("--fd", _) => names.add(true, args.value("--fd", arg, inline)?)?,
+            ("--env", _) => names.add(Kind::Env, args.value("--env", arg, inline)?)?,
+            ("--optional", _) => {
+                names.add(Kind::Optional, args.value("--optional", arg, inline)?)?;
+            }
+            ("--fd", _) => names.add(Kind::Fd, args.value("--fd", arg, inline)?)?,
             ("--", None) => return exec_mode(names, args.remaining()),
             ("-h" | "--help", None) => return Ok(Mode::Help),
             ("-V" | "--version", None) => return Ok(Mode::Version),
@@ -269,6 +253,7 @@ fn exec_mode(names: Names, command: Vec<OsString>) -> Result<Mode, UsageError> {
     }
     Ok(Mode::Exec {
         names: names.env,
+        optional: names.optional,
         fds: names.fds,
         command,
     })
@@ -282,7 +267,7 @@ fn parse_check(mut args: Args<impl Iterator<Item = OsString>>) -> Result<Mode, U
         match arg {
             Arg::Option(name, inline) => match name.as_str() {
                 "--json" => json = flag(at, inline.as_ref())?,
-                "--env" => names.add(false, args.value("--env", at, inline)?)?,
+                "--env" => names.add(Kind::Env, args.value("--env", at, inline)?)?,
                 _ => return Err(UsageError::UnknownOption { arg: at }),
             },
             Arg::Operand(file) => files.push(PathBuf::from(file)),
@@ -375,7 +360,7 @@ fn parse_import(mut args: Args<impl Iterator<Item = OsString>>) -> Result<Mode, 
             Arg::Option(name, inline) => match name.as_str() {
                 "--apply" => apply = flag(at, inline.as_ref())?,
                 "--code-only" => code_only = flag(at, inline.as_ref())?,
-                "--env" => names.add(false, args.value("--env", at, inline)?)?,
+                "--env" => names.add(Kind::Env, args.value("--env", at, inline)?)?,
                 "--project" | "--shared" => fields.place(&name, at, inline, &mut args)?,
                 _ => return Err(UsageError::UnknownOption { arg: at }),
             },

@@ -40,6 +40,46 @@ fn a_command_gets_its_key_after_one_window_and_again_without() {
 }
 
 #[test]
+fn a_command_starts_without_the_secret_that_was_left_out() {
+    let home = TestHome::with_key("partial", &["release 0 session", "no", "no"]);
+    let other = home.add(&["OTHER"], "fixture-other-value-0004");
+    let start = |options: &[&str]| {
+        let script = "echo ${KEY-none} ${OTHER-none}";
+        let mut command = home.command(&[options, &["--", "sh", "-c", script]].concat());
+        command.env("OTHER", &other).env("AZUKARI_LOG", "warn");
+        command.output().unwrap()
+    };
+    let out = start(&["--optional", "KEY", "--optional", "OTHER"]);
+    assert_eq!(said(&out), format!("{VALUE} none"), "{}", complained(&out));
+    assert!(complained(&out).contains("\"left_out\""));
+    assert_eq!(home.windows(), 1);
+    assert!(
+        home.asked().matches("starts_without: Some(true)").count() == 2,
+        "{}",
+        home.asked()
+    );
+}
+
+#[test]
+fn a_command_that_needs_the_secret_does_not_start_without_it() {
+    let home = TestHome::with_key("needed", &["release 0 session"]);
+    let other = home.add(&["OTHER"], "fixture-other-value-0004");
+    let mut command = home.command(&[
+        "--optional",
+        "KEY",
+        "--env",
+        "OTHER",
+        "--",
+        "sh",
+        "-c",
+        "echo started",
+    ]);
+    let out = command.env("OTHER", &other).output().unwrap();
+    assert_eq!((out.status.code(), said(&out)), (Some(2), String::new()));
+    assert!(complained(&out).contains("\"denied\""));
+}
+
+#[test]
 fn commands_started_together_share_one_window() {
     let home = TestHome::with_key("together", &["release 0,1,2 session"]);
     let children: Vec<_> = (0..3)

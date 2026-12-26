@@ -70,12 +70,17 @@ fn changes_touch_only_what_they_name() {
     old.expires = Day::parse("2027-01-31");
     let mut new = old.clone();
     changes.apply(&mut new);
+    let found = differences(&old, &new);
+    let found: Vec<_> = found
+        .iter()
+        .map(|one| (one.field, one.old.as_str(), one.new.as_str()))
+        .collect();
     assert_eq!(
-        differences(&old, &new),
+        found,
         [
-            "Asked for: session → each+password",
-            "Expires: 2027-01-31 → never",
-            "Site: example.com → example.org",
+            (Field::Policy, "session", "each+password"),
+            (Field::Expires, "2027-01-31", ""),
+            (Field::Site, "example.com", "example.org"),
         ]
     );
     assert_eq!(new.name, old.name);

@@ -9,11 +9,11 @@ use super::peer::Peer;
 use super::unlock::around;
 use super::vault::{Found, Wanted};
 use super::weigh::hash;
-use super::window::{Change, PasswordFor, Prompter, Removed};
+use super::window::{Change, Edits, PasswordFor, Prompter, Removed};
 use super::wire::{WirePlace, WireSecret};
 use crate::reference::Id;
 use crate::safe::ring::Place;
-use crate::secret::{Changes, Details, Home, differences};
+use crate::secret::{Changes, Details, Difference, Field, Home, differences};
 use keepass::db::Times;
 use zeroize::Zeroizing;
 
@@ -94,29 +94,28 @@ impl<P: Prompter> Broker<P> {
         let mut new = old.clone();
         edit.changes.apply(&mut new);
         new.check()?;
-        let mut lines = differences(&old, &new);
+        let mut fields = differences(&old, &new);
         if let Some(home) = &edit.home {
             let to = self.state().vault.place(home).map_err(|e| said(&e))?;
             if to.id != place.id {
-                lines.push(format!("Safe: {} → {}", place.name, to.name));
+                fields.push(Difference {
+                    field: Field::Safe,
+                    old: place.name.clone(),
+                    new: to.name.clone(),
+                });
             }
         }
-        if lines.is_empty() && !edit.new_value {
+        if fields.is_empty() && !edit.new_value {
             return Ok(true);
         }
         self.introduce(peer.session)?;
         // Typing the new value is an answer in itself; the other changes still need one.
-        if !lines.is_empty()
-            && !self.prompter.confirm(&Change {
-                session: peer.session,
-                program: peer.session_name.clone(),
-                title: format!("Change {}?", old.title()),
-                lines,
-                action: "Change".to_owned(),
-                removes: None,
-            })?
-        {
-            return Ok(false);
+        if !fields.is_empty() {
+            let name = old.title().to_owned();
+            let change = Change::editing(peer, Edits { name, fields });
+            if !self.prompter.confirm(&change)? {
+                return Ok(false);
+            }
         }
         let value = if edit.new_value {
             match self.ask_value(peer, new.title())? {
@@ -153,25 +152,8 @@ impl<P: Prompter> Broker<P> {
             place: place.name.clone(),
             shared: place.shared,
         };
-        let mut lines = vec![
-            removed.reference.clone(),
-            format!("Safe: {}", removed.place),
-            "Whatever refers to it stops working. It stays in the safe's recycle bin until \
-             you empty that in KeePassXC."
-                .to_owned(),
-        ];
-        if !removed.about.is_empty() {
-            lines.insert(0, removed.about.clone());
-        }
         self.introduce(peer.session)?;
-        let yes = self.prompter.confirm(&Change {
-            session: peer.session,
-            program: peer.session_name.clone(),
-            title: format!("Remove {}?", removed.name),
-            lines,
-            action: "Remove".to_owned(),
-            removes: Some(removed),
-        })?;
+        let yes = self.prompter.confirm(&Change::removing(peer, removed))?;
         if yes {
             self.state().vault.remove(id).map_err(|e| said(&e))?;
         }

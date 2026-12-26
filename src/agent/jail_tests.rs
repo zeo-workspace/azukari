@@ -117,6 +117,47 @@ fn a_jail_says_where_each_secret_goes() {
 }
 
 #[test]
+fn a_secret_the_jail_can_do_without_goes_to_the_same_hosts() {
+    let environ = os(&[
+        "TOKEN=[azukari:TOKEN:k7m2q9x4]",
+        "OTHER=[azukari:OTHER:g1thvb00]",
+    ]);
+    let line = words(
+        "kekkai --env TOKEN --secret-if-set TOKEN=api.example.com --env OTHER \
+         --secret=OTHER=github.com -- claude",
+    );
+    assert_eq!(
+        sends(&line, &environ),
+        [
+            sent("k7m2q9x4", &["api.example.com"], false),
+            sent("g1thvb00", &["github.com"], false),
+        ]
+    );
+    assert_eq!(read(&line).unwrap().inside, words("claude"));
+}
+
+#[test]
+fn a_secret_is_needed_when_any_needed_variable_holds_it() {
+    let environ = os(&[
+        "A=[azukari:TOKEN:k7m2q9x4]",
+        "B=[azukari:k7m2q9x4]",
+        "C=[azukari:OTHER:g1thvb00]",
+        "D=plain",
+    ]);
+    let without = |optional: &[&str], needed: &[&str]| -> Vec<String> {
+        held(&environ, &os(optional), &os(needed))
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_eq!(without(&["A", "C"], &["B"]), ["g1thvb00"]);
+    assert_eq!(without(&["A", "B", "C"], &[]), ["k7m2q9x4", "g1thvb00"]);
+    // One that azukari does not resolve does not count: the command gets its reference.
+    assert_eq!(without(&["A", "D"], &[]), ["k7m2q9x4"]);
+    assert_eq!(without(&[], &["A", "B", "C"]), [""; 0]);
+}
+
+#[test]
 fn a_value_in_a_second_variable_is_not_kept_from_the_program() {
     let environ = os(&["A=[azukari:A:k7m2q9x4]", "B=[azukari:k7m2q9x4]"]);
     let one = words("kekkai --secret A=x.example --env B -- tool");

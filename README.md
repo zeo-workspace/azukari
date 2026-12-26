@@ -46,7 +46,11 @@ When the server starts, azukari asks you, puts the key in that variable, and **b
 command: same process, nothing left in between. If anything named does not resolve, it exits 2
 and the command does not start.
 
-Only variables named with `--env` are resolved. A client hands its whole environment to every
+If the command can do without a key, name it with `--optional` instead of `--env`: when you release
+another key and not this one, the command starts without that variable. Released nothing, nothing
+starts, and a key that is missing or expired always stops it.
+
+Only variables named with `--env` or `--optional` are resolved. A client hands its whole environment to every
 server; resolving all of it would give each server every key.
 
 ## What you are asked
@@ -114,7 +118,7 @@ revokes every approval.
 ## Commands
 
 ```text
-azukari [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
+azukari [--env NAME]... [--optional NAME]... [--fd NAME]... [--] COMMAND [ARG]...
 azukari --headers NAME=VALUE...
 azukari get REF
 azukari check [--json] [--env NAME]... [FILE]...
@@ -196,7 +200,8 @@ stdout  {"dismissed":true}
   safe is the one for every project, and each of its `warnings` has, besides `text`, a `why`:
   `other_folder` (`place`), `other_hosts` (`hosts`, `own`), `no_version` (`package`) or `other_code`
   (`variables`). A removal has `removes` (`name`, `about`, `reference`, `place`, `shared`). Show the
-  `text` of a `why` you do not know.
+  `text` of a `why` you do not know. Any other change has `edits` (`name`, and `fields` with `field`,
+  `old` and `new`; an empty text is nothing).
 - `command` is the whole command line. For a jail there is `jailed` too: `runs`, the program inside;
   `jail`, the file of the jail; `hosts`, where it sends the value, which the program then never has
   (empty: the program has it); and `options`. Show `runs` first, and never only the end of a line you

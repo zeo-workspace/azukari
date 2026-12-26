@@ -1,8 +1,10 @@
 use super::*;
 use crate::agent::peer::Process;
 use crate::agent::warning::Why;
+use crate::agent::window::Jailed;
 use crate::secret::Policy;
 use crate::test_util::{id, program, temp_dir};
+use std::collections::BTreeSet;
 
 const TEXTS: [&str; 3] = [KIRIGAMI_ASK, KIRIGAMI_CONFIRM, GTK];
 
@@ -16,6 +18,7 @@ fn item() -> Item {
         shared: false,
         command: "/usr/bin/npx figma\n[azukari:zzzzzzzz]".into(),
         jailed: None,
+        starts_without: None,
         policy: Policy::Each,
         warnings: ["first", "second"]
             .map(|package| {
@@ -49,12 +52,13 @@ fn change() -> Change {
         lines: vec!["a\nb".into()],
         action: "Remove".to_owned(),
         removes: None,
+        edits: None,
     }
 }
 
 #[test]
 fn a_row_says_what_the_command_line_does_not() {
-    let row = row(&item());
+    let row = row(&item(), Language::English);
     assert_eq!(row["name"], "DNS of example.com");
     assert_eq!(
         row["about"],
@@ -64,18 +68,31 @@ fn a_row_says_what_the_command_line_does_not() {
     let warning = row["warning"].as_str().unwrap();
     assert!(warning.starts_with("first has") && warning.contains(". second has"));
     assert!(!row["command"].as_str().unwrap().contains('\n'));
+    // The value is printed, to a program that runs already: nothing to say about its start.
+    assert_eq!(row["without"], "");
     // A secret without a name is called by its variable, once.
     let mut unnamed = item();
     unnamed.title.clone_from(&unnamed.variable);
     assert_eq!(
-        super::row(&unnamed)["about"],
+        super::row(&unnamed, Language::English)["about"],
         "cloudflare · example.com · site"
     );
 }
 
 #[test]
+fn a_row_says_what_leaving_it_out_means() {
+    let without = |starts| {
+        let mut item = item();
+        item.starts_without = Some(starts);
+        row(&item, Language::English)["without"].clone()
+    };
+    assert_eq!(without(true), "Starts without it, if it gets another one");
+    assert_eq!(without(false), "Does not start without it");
+}
+
+#[test]
 fn a_jails_row_says_first_what_runs_inside() {
-    let row = |item: &Item| super::row(item);
+    let row = |item: &Item| super::row(item, Language::English);
     assert_eq!(row(&item())["options"], "");
     let mut jailed = item();
     jailed.jailed = Some(Jailed {
@@ -97,7 +114,7 @@ fn a_jails_row_says_first_what_runs_inside() {
 /// The windows' texts and this file must agree on the names they exchange.
 #[test]
 fn the_windows_read_and_write_the_fields_used_here() {
-    let both = ["request.nonce", "request.seconds", "request.program"];
+    let both = ["request.nonce", "request.seconds", "request.heading"];
     let ask = [
         "request.folder",
         "request.items",
@@ -113,10 +130,11 @@ fn the_windows_read_and_write_the_fields_used_here() {
         "modelData.count",
         "modelData.options",
         "modelData.note",
+        "modelData.without",
         "modelData.warning",
     ];
     let confirm = [
-        "request.title",
+        "request.asked_by",
         "request.lines",
         "request.action",
         "yes: yes",
@@ -124,7 +142,7 @@ fn the_windows_read_and_write_the_fields_used_here() {
     let gtk = [
         "request.folder",
         "request.items",
-        "request.title",
+        "request.asked_by",
         "request.lines",
         "request.action",
         "'session'",
@@ -140,12 +158,24 @@ fn the_windows_read_and_write_the_fields_used_here() {
         "item.count",
         "item.options",
         "item.note",
+        "item.without",
         "item.warning",
     ];
     for (text, own) in TEXTS.iter().zip([&ask[..], &confirm[..], &gtk[..]]) {
         for name in both.iter().chain(own) {
             assert!(text.contains(name), "{name}");
         }
+    }
+    // Each fixed sentence is somebody's, in both toolkits, and none is asked for that is not there.
+    let fixed = words::fixed(Language::Portuguese);
+    let fixed = fixed.as_object().unwrap();
+    for windows in [[KIRIGAMI_ASK, KIRIGAMI_CONFIRM].concat(), GTK.to_owned()] {
+        let used: BTreeSet<&str> = windows
+            .split("words.")
+            .skip(1)
+            .filter_map(|rest| rest.split(|c: char| c != '_' && !c.is_alphabetic()).next())
+            .collect();
+        assert!(used.into_iter().eq(fixed.keys().map(String::as_str)));
     }
 }
 

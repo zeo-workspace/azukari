@@ -2,7 +2,8 @@
 //! `--env` / `--fd` are resolved (review H2): an MCP client passes its whole environment
 //! to every server it starts, so resolving everything would turn one ambient
 //! reference into a secret in every wrapped server. References in argv are refused (R3);
-//! every named reference resolves or nothing starts (R4).
+//! every named reference resolves or nothing starts (R4), but for one: a variable named with
+//! `--optional` that the operator did not release is left out, if they released another.
 
 use crate::log::{Level, Logger};
 use crate::reference::{self, RefError, Reference};
@@ -37,6 +38,16 @@ pub struct ExecPlan {
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, EnvEntry)>,
     pub fds: Vec<(OsString, SecretValue)>,
+}
+
+/// The variables named on the command line.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Wanted<'a> {
+    /// `--env` and `--optional`.
+    pub names: &'a [OsString],
+    /// The ones of `names` the command can start without.
+    pub optional: &'a [OsString],
+    pub fds: &'a [OsString],
 }
 
 /// Why a reference did not resolve.
@@ -224,13 +235,12 @@ pub fn named_reference(var: &str, value: &OsString) -> Result<Reference, Failure
 
 pub fn plan_exec<S: SecretStore>(
     command: Vec<OsString>,
-    names: &[OsString],
-    fds: &[OsString],
+    wanted: &Wanted<'_>,
     env: Vec<(OsString, OsString)>,
     store: &S,
     logger: &Logger,
 ) -> Result<ExecPlan, Failure> {
-    let result = plan_inner(command, names, fds, env, store, logger);
+    let result = plan_inner(command, wanted, env, store, logger);
     if let Err(failure) = &result {
         failure.log(logger);
     }
@@ -240,13 +250,29 @@ pub fn plan_exec<S: SecretStore>(
 enum Slot {
     Plain(OsString),
     Env(Reference),
+    /// The command can start without it.
+    Optional(Reference),
     Fd(Reference),
+}
+
+impl Slot {
+    fn reference(&self) -> Option<&Reference> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Env(reference) | Self::Optional(reference) | Self::Fd(reference) => {
+                Some(reference)
+            }
+        }
+    }
 }
 
 fn plan_inner<S: SecretStore>(
     command: Vec<OsString>,
-    names: &[OsString],
-    fds: &[OsString],
+    &Wanted {
+        names,
+        optional,
+        fds,
+    }: &Wanted<'_>,
     env: Vec<(OsString, OsString)>,
     store: &S,
     logger: &Logger,
@@ -273,6 +299,8 @@ fn plan_inner<S: SecretStore>(
         let reference = named_reference(&var(), &value)?;
         let slot = if as_fd {
             Slot::Fd(reference)
+        } else if optional.contains(&name) {
+            Slot::Optional(reference)
         } else {
             Slot::Env(reference)
         };
@@ -310,7 +338,13 @@ fn plan_inner<S: SecretStore>(
                 plan_env.push((name, EnvEntry::Plain(value)));
                 continue;
             }
-            Slot::Env(reference) => (reference, false),
+            // Out of the environment, not empty in it: a program takes an empty key for one.
+            Slot::Optional(reference) if !values.contains_key(&reference) => {
+                let fields = json!({"var": name.to_string_lossy(), "ref": reference.short()});
+                logger.log(Level::Warn, "left_out", fields);
+                continue;
+            }
+            Slot::Env(reference) | Slot::Optional(reference) => (reference, false),
             Slot::Fd(reference) => (reference, true),
         };
         let var = name.to_string_lossy().into_owned();
@@ -343,7 +377,9 @@ fn plan_inner<S: SecretStore>(
 }
 
 /// Looks each distinct reference up once, all together. One that fails is enough for
-/// nothing to start (R4).
+/// nothing to start (R4), unless the operator did not release it, every variable that holds
+/// it is optional, and another was released. A secret that is missing is a mistake, not an
+/// answer: it is never left out.
 fn resolve_each_once<S: SecretStore>(
     slots: &[(OsString, Slot)],
     store: &S,
@@ -351,7 +387,7 @@ fn resolve_each_once<S: SecretStore>(
 ) -> Result<BTreeMap<Reference, SecretValue>, Failure> {
     let mut wanted: Vec<(&OsString, Reference)> = Vec::new();
     for (name, slot) in slots {
-        let (Slot::Env(reference) | Slot::Fd(reference)) = slot else {
+        let Some(reference) = slot.reference() else {
             continue;
         };
         if !wanted.iter().any(|(_, known)| known == reference) {
@@ -362,18 +398,31 @@ fn resolve_each_once<S: SecretStore>(
     if references.is_empty() {
         return Ok(BTreeMap::new());
     }
-    wanted
-        .into_iter()
-        .zip(lookup(store, &references, logger))
-        .map(|((name, reference), answer)| match answer {
-            Ok(value) => Ok((reference, value)),
-            Err(reason) => Err(Failure::Unresolved {
-                var: name.to_string_lossy().into_owned(),
-                reference,
-                reason,
-            }),
-        })
-        .collect()
+    let answers = lookup(store, &references, logger);
+    let is_optional = |reference: &Reference| {
+        slots
+            .iter()
+            .filter(|(_, slot)| slot.reference() == Some(reference))
+            .all(|(_, slot)| matches!(slot, Slot::Optional(_)))
+    };
+    let some_released = answers.iter().any(Result::is_ok);
+    let mut values = BTreeMap::new();
+    for ((name, reference), answer) in wanted.into_iter().zip(answers) {
+        match answer {
+            Ok(value) => {
+                values.insert(reference, value);
+            }
+            Err(Reason::Store(StoreError::Denied)) if some_released && is_optional(&reference) => {}
+            Err(reason) => {
+                return Err(Failure::Unresolved {
+                    var: name.to_string_lossy().into_owned(),
+                    reference,
+                    reason,
+                });
+            }
+        }
+    }
+    Ok(values)
 }
 
 pub fn elapsed_ms(started: Instant) -> u64 {
@@ -387,3 +436,7 @@ mod tests;
 #[cfg(test)]
 #[path = "resolve_names_tests.rs"]
 mod tests_names;
+
+#[cfg(test)]
+#[path = "resolve_optional_tests.rs"]
+mod tests_optional;

@@ -15,6 +15,7 @@ fn outcome(mode: Mode, vars: &[(&str, &str)]) -> (Outcome, Vec<u8>) {
 fn an_exec_plan_comes_back_without_running_anything() {
     let mode = Mode::Exec {
         names: vec![],
+        optional: vec![],
         fds: vec![],
         command: vec!["server".into()],
     };

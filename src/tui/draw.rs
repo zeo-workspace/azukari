@@ -5,10 +5,11 @@ use super::form::{Field, Form, POLICIES};
 use super::frame::{Frame, Line, Style};
 use super::state::{App, Entry, Screen};
 use super::text::{column, cut, width_of, wrap};
-use crate::agent::pinentry::words;
+use crate::agent::language::Language::English;
 use crate::agent::seat::Asking;
 use crate::agent::window::{Change, Question};
 use crate::agent::wire::WireSecret;
+use crate::agent::words;
 use crate::check::escape;
 use crate::reference::Reference;
 use crate::secret::Policy;
@@ -26,7 +27,12 @@ pub fn draw(app: &App, columns: usize, rows: usize, now: Instant) -> Frame {
             Asking::Release(question) => release(&mut frame, asked, question, (columns, rows), now),
             Asking::Change(change) => confirm(&mut frame, asked, change, (columns, rows), now),
             Asking::Password(what) => {
-                let (title, text, prompt, _) = words(what);
+                let words::Password {
+                    title,
+                    text,
+                    prompt,
+                    ..
+                } = words::password(what, English);
                 heading(&mut frame, title, asked, columns, now);
                 for line in text.lines().flat_map(|line| wrap(line, columns)) {
                     frame.push(&line, Style::Plain);
@@ -355,12 +361,15 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
             (item.runs().to_owned(), Style::Plain),
         ];
         if let Some(jailed) = &item.jailed {
-            texts.push((jailed.about(), Style::Dim));
-            texts.push((jailed.count(), Style::Dim));
+            texts.push((words::jail(jailed, English), Style::Dim));
+            texts.push((words::options(jailed, English), Style::Dim));
             let options = jailed.options.iter().filter(|_| asked.options);
             texts.extend(options.map(|option| (format!("  {option}"), Style::Dim)));
         }
-        texts.push((item.note().to_owned(), Style::Dim));
+        texts.push((words::note(item.policy, English).to_owned(), Style::Dim));
+        if !asked.ticks[index] {
+            texts.push((words::without(item, English).to_owned(), Style::Plain));
+        }
         let warnings = item.warnings.iter().map(|one| format!("! {}", one.text));
         texts.extend(warnings.map(|text| (text, Style::Warning)));
         for (text, style) in texts {

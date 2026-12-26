@@ -90,7 +90,7 @@ Kirigami.AbstractApplicationWindow {
                     level: 2
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    text: win.request.program + (win.request.items.length === 1 ? " asks for a secret" : " asks for " + win.request.items.length + " secrets")
+                    text: win.request.heading
                 }
 
                 QQC2.Label {
@@ -214,6 +214,15 @@ Kirigami.AbstractApplicationWindow {
                             QQC2.Label {
                                 Layout.fillWidth: true
                                 Layout.rightMargin: parent.tick
+                                visible: text !== "" && !row.checked
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                text: row.modelData.without
+                            }
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
                                 visible: text !== ""
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
@@ -237,22 +246,22 @@ Kirigami.AbstractApplicationWindow {
             visible: win.request.can_last
 
             QQC2.Label {
-                text: "Release for"
+                text: win.request.words.lasts
             }
 
             QQC2.RadioButton {
-                text: "this session"
+                text: win.request.words.session
                 checked: true
                 onToggled: lasts.choice = "session"
             }
 
             QQC2.RadioButton {
-                text: "once"
+                text: win.request.words.once
                 onToggled: lasts.choice = "once"
             }
 
             QQC2.RadioButton {
-                text: "1 hour"
+                text: win.request.words.hour
                 onToggled: lasts.choice = "hour"
             }
         }
@@ -261,11 +270,11 @@ Kirigami.AbstractApplicationWindow {
             QQC2.Label {
                 Layout.fillWidth: true
                 opacity: 0.7
-                text: "Denied in " + win.left + " s without an answer"
+                text: win.request.words.denied.replace("%1", win.left)
             }
 
             QQC2.Button {
-                text: "Deny"
+                text: win.request.words.deny
                 icon.name: "dialog-cancel"
                 focus: true
                 Component.onCompleted: forceActiveFocus()
@@ -275,7 +284,7 @@ Kirigami.AbstractApplicationWindow {
             }
 
             QQC2.Button {
-                text: win.chosen === 0 ? "Release" : "Release " + win.chosen
+                text: win.chosen === 0 ? win.request.words.release : win.request.words.release_some.replace("%1", win.chosen)
                 icon.name: "unlock"
                 enabled: win.armed && win.chosen > 0
                 onClicked: win.answer(true)

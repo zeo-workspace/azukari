@@ -116,6 +116,7 @@ fn change(session: Process) -> Change {
         lines: Vec::new(),
         action: "Remove".to_owned(),
         removes: None,
+        edits: None,
     }
 }
 
@@ -129,6 +130,7 @@ fn question(session: Process) -> Question {
         shared: false,
         command: "npx server".to_owned(),
         jailed: None,
+        starts_without: None,
         policy: Policy::Session,
         warnings: Vec::new(),
     };

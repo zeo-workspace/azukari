@@ -12,7 +12,7 @@ use crate::headers::render;
 use crate::import::import;
 use crate::import::old::Keyring;
 use crate::log::{Level, Logger};
-use crate::resolve::{ExecPlan, plan_exec};
+use crate::resolve::{ExecPlan, Wanted, plan_exec};
 use crate::store::Keeper;
 use crate::tui;
 use serde_json::json;
@@ -28,7 +28,7 @@ azukari asks in a window, once for everything requested together, and passes the
 to the command through its environment only.
 
 Run a command:
-  azukari [--env NAME]... [--fd NAME]... [--] COMMAND [ARG]...
+  azukari [--env NAME]... [--optional NAME]... [--fd NAME]... [--] COMMAND [ARG]...
   azukari --headers NAME=VALUE...
   azukari get REF
   azukari check [--json] [--env NAME]... [FILE]...
@@ -37,6 +37,8 @@ Run a command:
                   variables named are resolved. Anything that cannot be exits 2 before
                   COMMAND starts, and so does a reference in COMMAND's arguments, which
                   every user could read
+  --optional NAME like --env, and COMMAND starts without NAME when it is not released and
+                  another one is. When none is released, nothing starts
   --fd NAME       resolve NAME into a sealed memfd; NAME becomes /proc/self/fd/N
   --headers ...   print a JSON header object (Claude Code's headersHelper); references
                   may appear anywhere in a value
@@ -203,12 +205,20 @@ pub fn run<S: Keeper>(
     match mode {
         Mode::Exec {
             names,
+            optional,
             fds,
             command,
-        } => match plan_exec(command, &names, &fds, env, store, logger) {
-            Ok(plan) => Outcome::Exec(plan),
-            Err(_) => Outcome::Exit(2),
-        },
+        } => {
+            let wanted = Wanted {
+                names: &names,
+                optional: &optional,
+                fds: &fds,
+            };
+            match plan_exec(command, &wanted, env, store, logger) {
+                Ok(plan) => Outcome::Exec(plan),
+                Err(_) => Outcome::Exit(2),
+            }
+        }
         Mode::Headers(specs) => match render(&specs, store, logger) {
             Ok(object) => Outcome::Exit(write_out(stdout, &object, logger)),
             Err(_) => Outcome::Exit(2),

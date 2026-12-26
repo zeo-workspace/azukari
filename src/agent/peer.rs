@@ -58,6 +58,8 @@ pub struct Peer {
     pub command: Vec<String>,
     /// For a jail: which secrets it sends, and where.
     pub sends: Vec<jail::Sent>,
+    /// The secrets the command can start without.
+    pub optional: Vec<Id>,
     pub seat: Option<SeatKind>,
 }
 
@@ -167,7 +169,12 @@ pub fn identify(pid: i32, own: &OwnBinary) -> Result<Peer, PeerError> {
     let folder = std::fs::read_link(format!("/proc/{pid}/cwd")).map_err(|e| gone(&e))?;
     let line = arguments(pid)?;
     let path = lookup(&environ, "PATH");
-    let (own_command, stays) = role(&line);
+    let Role {
+        command: own_command,
+        optional,
+        needed,
+        stays,
+    } = role(&line);
     let (handed, command, program) = if let Some(command) = own_command {
         let program = command
             .first()
@@ -218,17 +225,48 @@ pub fn identify(pid: i32, own: &OwnBinary) -> Result<Peer, PeerError> {
             Vec::new()
         },
         command: text,
+        optional: jail::held(&environ, &optional, &needed),
         seat: stays,
     })
 }
 
-/// The command this azukari becomes, if any, and whether it stays to answer questions.
-fn role(line: &[OsString]) -> (Option<Vec<OsString>>, Option<SeatKind>) {
+/// What this azukari is there for.
+#[derive(Default, PartialEq, Eq, Debug)]
+struct Role {
+    /// The command it becomes, if any.
+    command: Option<Vec<OsString>>,
+    /// The variables that command can start without.
+    optional: Vec<OsString>,
+    /// The other ones it gets.
+    needed: Vec<OsString>,
+    /// Whether it stays to answer questions.
+    stays: Option<SeatKind>,
+}
+
+fn role(line: &[OsString]) -> Role {
+    let stays = |kind| Role {
+        stays: Some(kind),
+        ..Role::default()
+    };
     match crate::cli::parse(line.iter().skip(1).cloned()) {
-        Ok(Mode::Exec { command, .. }) => (Some(command), None),
-        Ok(Mode::Tui { .. }) => (None, Some(SeatKind::Interface)),
-        Ok(Mode::Attach) => (None, Some(SeatKind::Application)),
-        _ => (None, None),
+        Ok(Mode::Exec {
+            names,
+            optional,
+            fds,
+            command,
+        }) => Role {
+            command: Some(command),
+            needed: names
+                .into_iter()
+                .filter(|name| !optional.contains(name))
+                .chain(fds)
+                .collect(),
+            optional,
+            stays: None,
+        },
+        Ok(Mode::Tui { .. }) => stays(SeatKind::Interface),
+        Ok(Mode::Attach) => stays(SeatKind::Application),
+        _ => Role::default(),
     }
 }
 

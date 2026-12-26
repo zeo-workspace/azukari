@@ -2,12 +2,14 @@
 //! stands in for them.
 
 use super::jail;
+use super::language::Language;
 use super::peer::{Peer, Process};
 use super::unpinned::unpinned;
 use super::warning::{Warning, Why};
+use super::words::{self, Texts};
 use crate::reference::Id;
 use crate::safe::ring::Place;
-use crate::secret::{Details, Policy};
+use crate::secret::{Details, Difference, Policy};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -30,6 +32,10 @@ pub struct Item {
     /// The same for a jail, whose options are many and hide what matters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jailed: Option<Jailed>,
+    /// Whether the command starts when this one is left out and it gets another. `None` when
+    /// that is not for azukari to say: the value is printed, to a program that runs already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_without: Option<bool>,
     pub policy: Policy,
     /// Reasons to look twice. A row with one starts unticked.
     pub warnings: Vec<Warning>,
@@ -78,18 +84,9 @@ impl Item {
             shared: place.shared,
             command: command.join(" "),
             jailed: Jailed::new(peer, id),
+            starts_without: purpose.handed.then(|| peer.optional.contains(id)),
             policy,
             warnings: warnings.into_iter().map(Warning::from).collect(),
-        }
-    }
-
-    /// What will be remembered of the answer, when it is not simply the session.
-    pub fn note(&self) -> &'static str {
-        match self.policy {
-            Policy::Session => "",
-            Policy::Project => "Remembered for this folder and command",
-            Policy::Each => "Asked every time",
-            Policy::EachPassword => "Asked every time, with the password",
         }
     }
 
@@ -145,25 +142,6 @@ impl Jailed {
                 .collect(),
         })
     }
-
-    pub fn about(&self) -> String {
-        if self.hosts.is_empty() {
-            return format!("In the jail {}", self.jail);
-        }
-        format!(
-            "In the jail {}, which keeps the value and sends it to {}",
-            self.jail,
-            self.hosts.join(", ")
-        )
-    }
-
-    /// How many options there are.
-    pub fn count(&self) -> String {
-        match self.options.len() {
-            1 => "1 option of the jail".to_owned(),
-            count => format!("{count} options of the jail"),
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -197,7 +175,59 @@ pub struct Change {
     /// The secret, when removing it is the change: for an application that says the above in
     /// its operator's language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removes: Option<Removed>,
+    pub removes: Option<Box<Removed>>,
+    /// The same when it is another change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Edits>,
+}
+
+impl Change {
+    pub fn removing(peer: &Peer, removed: Removed) -> Self {
+        let texts = words::removal(&removed, Language::English);
+        Self {
+            removes: Some(Box::new(removed)),
+            ..Self::saying(peer, texts)
+        }
+    }
+
+    pub fn editing(peer: &Peer, edits: Edits) -> Self {
+        let texts = words::edit(&edits, Language::English);
+        Self {
+            edits: Some(edits),
+            ..Self::saying(peer, texts)
+        }
+    }
+
+    fn saying(peer: &Peer, texts: Texts) -> Self {
+        Self {
+            session: peer.session,
+            program: peer.session_name.clone(),
+            title: texts.title,
+            lines: texts.lines,
+            action: texts.action,
+            removes: None,
+            edits: None,
+        }
+    }
+
+    pub fn texts(&self, language: Language) -> Texts {
+        match (&self.removes, &self.edits) {
+            (Some(removed), _) => words::removal(removed, language),
+            (None, Some(edits)) => words::edit(edits, language),
+            (None, None) => Texts {
+                title: self.title.clone(),
+                lines: self.lines.clone(),
+                action: self.action.clone(),
+            },
+        }
+    }
+}
+
+/// New contents for some fields of a secret.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Edits {
+    pub name: String,
+    pub fields: Vec<Difference>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -249,9 +279,9 @@ pub enum PasswordFor {
         /// The application that the password also lets show its own questions, as `Attach`.
         attaches: Option<String>,
     },
-    /// Again, although the safe is open: `release X`.
-    Confirm {
-        what: String,
+    /// Again, although the safe is open, for secrets that are asked about that way.
+    Release {
+        names: Vec<String>,
     },
     NewValue {
         name: String,

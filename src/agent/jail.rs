@@ -14,12 +14,12 @@ use std::os::unix::ffi::OsStrExt;
 
 const JAILS: [&str; 2] = ["kekkai", "ai-jail"];
 /// The options that take the next word, whatever it is. From kekkai 3.10.1 `--help`, as are
-/// the others below; one that is missing here only makes a line be shown whole.
+/// the others below, and `secret-if-set` from 3.10.2; one that is missing here only makes a line be shown whole.
 const WITH_VALUE: &str = "allow-host allow-private-host allow-tcp-port claude-dir cpu-quota \
     cpus deny-path deny-path-except egress-log env env-from-file forward-host forward-port \
     harness hide-dotdir hostname kernel-release map mask mask-except max-tasks memory \
     overlay-map profile publish-port request request-file rlimit ro-map run-summary rw-map \
-    secret state-root";
+    secret secret-if-set state-root";
 /// The ones that do not, and may have `no-` before them.
 const ALONE: &str = "agent-state allow-loopback-connect allow-loopback-listen allow-pty audio \
     audit-log aws bootstrap browser clean display docker docker-config dry-run exec gcloud \
@@ -31,7 +31,8 @@ const ALONE: &str = "agent-state allow-loopback-connect allow-loopback-listen al
 /// Files the jail writes about its own run, with a new name each time. They change nothing
 /// about what runs or where the value goes, and are no part of what is approved.
 const REPORTS: [&str; 2] = ["egress-log", "run-summary"];
-const SECRET: &str = "secret";
+/// The second one lets the jail start without the value; where it goes is the same.
+const SECRETS: [&str; 2] = ["secret", "secret-if-set"];
 
 /// A jail's command line that azukari understands, all of it.
 #[derive(Debug, PartialEq, Eq)]
@@ -133,15 +134,7 @@ pub struct Sent {
 /// Each secret the jail is told to send, and the hosts it may go to. `environ` has the
 /// references, as azukari got them.
 pub fn sends(command: &[String], environ: &[OsString]) -> Vec<Sent> {
-    let held: Vec<(&[u8], Id)> = environ
-        .iter()
-        .filter_map(|entry| {
-            let entry = entry.as_bytes();
-            let end = entry.iter().position(|byte| *byte == b'=')?;
-            let id = reference::parse_bytes(&entry[end + 1..]).ok()?.id().clone();
-            Some((&entry[..end], id))
-        })
-        .collect();
+    let held = references(environ);
     let bindings: Vec<(&str, &str)> = bindings(command)
         .into_iter()
         .filter_map(|text| text.split_once('='))
@@ -160,10 +153,44 @@ pub fn sends(command: &[String], environ: &[OsString]) -> Vec<Sent> {
         .collect()
 }
 
+/// Each variable that holds a reference.
+fn references(environ: &[OsString]) -> Vec<(&[u8], Id)> {
+    environ
+        .iter()
+        .filter_map(|entry| {
+            let entry = entry.as_bytes();
+            let end = entry.iter().position(|byte| *byte == b'=')?;
+            let id = reference::parse_bytes(&entry[end + 1..]).ok()?.id().clone();
+            Some((&entry[..end], id))
+        })
+        .collect()
+}
+
+/// The secrets the command can start without: `optional` variables hold them, and no
+/// `needed` one does.
+pub fn held(environ: &[OsString], optional: &[OsString], needed: &[OsString]) -> Vec<Id> {
+    let all = references(environ);
+    let held_by = |names: &[OsString], id: &Id| {
+        all.iter().any(|(variable, other)| {
+            other == id && names.iter().any(|name| name.as_bytes() == *variable)
+        })
+    };
+    let mut found: Vec<Id> = Vec::new();
+    for (_, id) in &all {
+        if !found.contains(id) && held_by(optional, id) && !held_by(needed, id) {
+            found.push(id.clone());
+        }
+    }
+    found
+}
+
 /// What each `--secret` says.
 fn bindings(command: &[String]) -> Vec<&str> {
     if let Some(line) = read(command) {
-        let secrets = line.options.iter().filter(|option| option.name == SECRET);
+        let secrets = line
+            .options
+            .iter()
+            .filter(|option| SECRETS.contains(&option.name));
         return secrets.filter_map(|option| option.value).collect();
     }
     if !command.first().is_some_and(|program| is_jail(program)) {
@@ -176,9 +203,15 @@ fn bindings(command: &[String]) -> Vec<&str> {
     words
         .iter()
         .enumerate()
-        .filter_map(|(at, word)| match word.strip_prefix("--secret")? {
-            "" => after(at),
-            attached => attached.strip_prefix('='),
+        .filter_map(|(at, word)| {
+            let option = word.strip_prefix("--")?;
+            let (name, attached) = match option.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (option, None),
+            };
+            SECRETS
+                .contains(&name)
+                .then(|| attached.or_else(|| after(at)))?
         })
         .collect()
 }

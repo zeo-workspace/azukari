@@ -15,14 +15,18 @@ fn a_name_with_parentheses_does_not_shift_the_fields() {
 #[test]
 fn the_command_is_what_azukari_would_start() {
     let line = os(&["azukari", "--env", "KEY", "--", "npx", "server@1", "--env"]);
-    let command = Some(os(&["npx", "server@1", "--env"]));
-    assert_eq!(role(&line), (command, None));
+    let started = Role {
+        command: Some(os(&["npx", "server@1", "--env"])),
+        needed: os(&["KEY"]),
+        ..Role::default()
+    };
+    assert_eq!(role(&line), started);
     for printing in [
         os(&["azukari", "get", "[azukari:k7m2q9x4]"]),
         os(&["azukari", "--headers", "A=[azukari:k7m2q9x4]"]),
         os(&["azukari", "--nonsense"]),
     ] {
-        assert_eq!(role(&printing), (None, None));
+        assert_eq!(role(&printing), Role::default());
     }
     // What stays to answer never becomes a command.
     for (line, kind) in [
@@ -30,9 +34,34 @@ fn the_command_is_what_azukari_would_start() {
         (os(&["azukari", "tui", "--answer-all"]), SeatKind::Interface),
         (os(&["azukari", "attach"]), SeatKind::Application),
     ] {
-        assert_eq!(role(&line), (None, Some(kind)));
+        let staying = Role {
+            stays: Some(kind),
+            ..Role::default()
+        };
+        assert_eq!(role(&line), staying);
     }
-    assert_eq!(role(&os(&["azukari", "tui", "--", "sh"])), (None, None));
+    assert_eq!(role(&os(&["azukari", "tui", "--", "sh"])), Role::default());
+}
+
+#[test]
+fn what_the_command_can_start_without_is_on_its_own_line() {
+    let line = [
+        "azukari",
+        "--env",
+        "A",
+        "--optional",
+        "B",
+        "--fd",
+        "C",
+        "--",
+        "kekkai",
+        "--optional",
+        "D",
+    ];
+    let Role {
+        optional, needed, ..
+    } = role(&os(&line));
+    assert_eq!((optional, needed), (os(&["B"]), os(&["A", "C"])));
 }
 
 #[test]

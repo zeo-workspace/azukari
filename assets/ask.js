@@ -44,6 +44,7 @@ function label(text, classes = [], wrap = Pango.WrapMode.WORD_CHAR) {
 }
 
 const approval = request.items !== undefined;
+const words = request.words;
 const refuse = () => answer(approval ? { release: [], lasts: 'once' } : { yes: false });
 
 const window = new Gtk.Window({
@@ -75,14 +76,9 @@ const body = new Gtk.Box({
 });
 window.set_child(body);
 
-const count = approval ? request.items.length : 0;
+body.append(label(request.heading, ['title-2']));
 body.append(label(
-    approval
-        ? request.program + (count === 1 ? ' asks for a secret' : ` asks for ${count} secrets`)
-        : request.title,
-    ['title-2']));
-body.append(label(
-    approval ? request.folder : `Asked by ${request.program}`,
+    approval ? request.folder : request.asked_by,
     ['dim-label'],
     Pango.WrapMode.CHAR));
 
@@ -102,7 +98,7 @@ const yes = new Gtk.Button({ sensitive: false });
 function refresh() {
     const chosen = ticks.filter(tick => tick.active).length;
     if (approval)
-        yes.label = chosen === 0 ? 'Release' : `Release ${chosen}`;
+        yes.label = chosen === 0 ? words.release : words.release_some.replace('%1', chosen);
     yes.sensitive = armed && (!approval || chosen > 0);
 }
 
@@ -122,11 +118,20 @@ for (const item of request.items ?? []) {
         texts.append(label(item.jail, ['dim-label'], Pango.WrapMode.CHAR));
     if (item.note !== '')
         texts.append(label(item.note, ['dim-label']));
+    const without = label(item.without);
+    texts.append(without);
     if (item.warning !== '')
         texts.append(label(item.warning, ['warning']));
     // What has a warning starts unticked.
     const tick = new Gtk.CheckButton({ child: texts, active: item.warning === '' });
-    tick.connect('toggled', refresh);
+    const showWithout = () => {
+        without.visible = item.without !== '' && !tick.active;
+    };
+    showWithout();
+    tick.connect('toggled', () => {
+        showWithout();
+        refresh();
+    });
     ticks.push(tick);
     rows.append(tick);
     if (item.options !== '') {
@@ -146,9 +151,9 @@ for (const line of request.lines ?? [])
 let lasts = 'session';
 if (approval && request.can_last) {
     const choices = new Gtk.Box({ spacing: 12 });
-    choices.append(new Gtk.Label({ label: 'Release for' }));
+    choices.append(new Gtk.Label({ label: words.lasts }));
     let group = null;
-    for (const [word, text] of [['session', 'this session'], ['once', 'once'], ['hour', '1 hour']]) {
+    for (const [word, text] of [['session', words.session], ['once', words.once], ['hour', words.hour]]) {
         const choice = new Gtk.CheckButton({ label: text, active: word === lasts });
         if (group === null)
             group = choice;
@@ -166,10 +171,10 @@ if (approval && request.can_last) {
 let left = request.seconds;
 const clock = label('', ['dim-label']);
 const showLeft = () => {
-    clock.label = `${approval ? 'Denied' : 'Cancelled'} in ${left} s without an answer`;
+    clock.label = (approval ? words.denied : words.cancelled).replace('%1', left);
 };
 showLeft();
-const no = new Gtk.Button({ label: approval ? 'Deny' : 'Cancel' });
+const no = new Gtk.Button({ label: approval ? words.deny : words.cancel });
 no.connect('clicked', refuse);
 if (!approval)
     yes.label = request.action;

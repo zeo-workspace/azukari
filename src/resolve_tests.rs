@@ -18,6 +18,7 @@ pub(super) fn store() -> InMemorySecretStore {
 pub(super) struct Case<'a> {
     pub(super) command: &'a [&'a str],
     pub(super) names: &'a [&'a str],
+    pub(super) optional: &'a [&'a str],
     pub(super) fds: &'a [&'a str],
     pub(super) vars: &'a [(&'a str, &'a str)],
 }
@@ -27,6 +28,7 @@ impl Default for Case<'_> {
         Self {
             command: &["server"],
             names: &[],
+            optional: &[],
             fds: &[],
             vars: &[],
         }
@@ -41,8 +43,11 @@ pub(super) fn plan(
     let logger = Logger::new(Level::Debug, Box::new(sink.clone()));
     let result = plan_exec(
         os(case.command),
-        &os(case.names),
-        &os(case.fds),
+        &Wanted {
+            names: &os(case.names),
+            optional: &os(case.optional),
+            fds: &os(case.fds),
+        },
         env(case.vars),
         store,
         &logger,

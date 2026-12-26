@@ -29,44 +29,6 @@ fn text_for_pinentry_stays_on_its_line() {
     assert_eq!(escape("a%b\nGETPIN\r"), "a%25b%0AGETPIN%0D");
 }
 
-/// The operator should know what a password is about to open.
-#[test]
-fn the_password_window_says_what_it_is_for() {
-    let (_, text, ..) = words(&PasswordFor::Open {
-        wrong: None,
-        folder: Some("/work/site".into()),
-        names: vec!["Cloudflare DNS".into(), "Figma\u{1b}[0m".into()],
-        new_projects: Vec::new(),
-        attaches: None,
-    });
-    assert_eq!(
-        text,
-        "Password of azukari's safe.\nFor: Cloudflare DNS, Figma\\u{1b}[0m\nIn: /work/site"
-    );
-    let (_, text, ..) = words(&PasswordFor::Open {
-        wrong: Some(2),
-        folder: None,
-        names: Vec::new(),
-        new_projects: Vec::new(),
-        attaches: None,
-    });
-    assert_eq!(text, "Wrong password. Tries left: 2.");
-    let (_, attach, ..) = words(&PasswordFor::Attach {
-        program: "zeo\u{202e}".into(),
-        wrong: Some(1),
-    });
-    assert!(attach.starts_with("Wrong password. Tries left: 1.\n"));
-    let (_, open, ..) = words(&PasswordFor::Open {
-        wrong: Some(1),
-        folder: None,
-        names: Vec::new(),
-        new_projects: Vec::new(),
-        attaches: Some("zeo\u{202e}".into()),
-    });
-    assert_eq!(attach, open, "one says what it allows as the other does");
-    assert!(attach.contains("zeo\\u{202e} itself asks"), "{attach}");
-}
-
 /// The security review of 0.3: any process could read a password through `/proc/<pid>/fd`.
 #[test]
 fn pinentry_talks_over_sockets_and_sees_no_folder_of_the_operator() {

@@ -2,8 +2,10 @@
 //! Kirigami run by Qt's `qml`, or GTK 4 run by GNOME's `gjs`. Both are texts of ours, given
 //! names only, and answer with one line that starts with a word made for that question.
 
+use super::language::Language;
 use super::screen::{ANSWER_TIME, command, end, line_to_window};
-use super::window::{Change, Decision, Item, Jailed, Question, Scope};
+use super::window::{Change, Decision, Item, Question, Scope};
+use super::words;
 use crate::check::escape as visible;
 use crate::exec::sealed_memfd;
 use serde::Deserialize;
@@ -44,11 +46,14 @@ pub fn ask_approval(
     program: &Path,
     question: &Question,
 ) -> Result<Option<Decision>, String> {
+    let language = Language::of_the_desktop();
+    let row = |item| row(item, language);
     let request = json!({
-        "program": visible(&question.program),
+        "heading": words::asks(&visible(&question.program), question.items.len(), language),
         "folder": visible(&question.folder),
         "can_last": question.can_last(),
         "items": question.items.iter().map(row).collect::<Vec<_>>(),
+        "words": words::fixed(language),
     });
     let text = match toolkit {
         Toolkit::Kirigami => KIRIGAMI_ASK,
@@ -65,12 +70,15 @@ pub fn ask_approval(
 }
 
 pub fn ask_change(toolkit: Toolkit, program: &Path, change: &Change) -> Result<bool, String> {
-    let lines: Vec<String> = change.lines.iter().map(|line| visible(line)).collect();
+    let language = Language::of_the_desktop();
+    let texts = change.texts(language);
+    let lines: Vec<String> = texts.lines.iter().map(|line| visible(line)).collect();
     let request = json!({
-        "program": visible(&change.program),
-        "title": visible(&change.title),
+        "heading": visible(&texts.title),
+        "asked_by": words::asked_by(&visible(&change.program), language),
         "lines": lines,
-        "action": change.action,
+        "action": texts.action,
+        "words": words::fixed(language),
     });
     let text = match toolkit {
         Toolkit::Kirigami => KIRIGAMI_CONFIRM,
@@ -86,13 +94,16 @@ fn understood<'a, T: Deserialize<'a>>(answer: &'a str) -> Result<T, String> {
     serde_json::from_str(answer).map_err(|_| "the window answered nonsense".to_owned())
 }
 
-fn row(item: &Item) -> Value {
+fn row(item: &Item, language: Language) -> Value {
     let about: Vec<String> = [&item.variable, &item.about, &item.place]
         .into_iter()
         .filter(|text| !text.is_empty() && **text != item.title)
         .map(|text| visible(text))
         .collect();
-    let warnings: Vec<&str> = item.warnings.iter().map(|one| one.text.as_str()).collect();
+    let warnings = item.warnings.iter();
+    let warnings: Vec<String> = warnings
+        .map(|one| words::warning(&one.why, language))
+        .collect();
     let jailed = item.jailed.as_ref();
     let options: Vec<String> = jailed
         .iter()
@@ -103,10 +114,11 @@ fn row(item: &Item) -> Value {
         "name": visible(&item.title),
         "about": about.join(" · "),
         "command": visible(item.runs()),
-        "jail": jailed.map_or_else(String::new, |jailed| visible(&jailed.about())),
-        "count": jailed.map_or_else(String::new, Jailed::count),
+        "jail": jailed.map_or_else(String::new, |jailed| visible(&words::jail(jailed, language))),
+        "count": jailed.map_or_else(String::new, |jailed| words::options(jailed, language)),
         "options": options.join("\n"),
-        "note": item.note(),
+        "note": words::note(item.policy, language),
+        "without": words::without(item, language),
         "warning": visible(&warnings.join(". ")),
     })
 }

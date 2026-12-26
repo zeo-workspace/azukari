@@ -17,6 +17,7 @@ fn item(title: &str, warnings: &[&str]) -> Item {
         shared: false,
         command: "npx server".to_owned(),
         jailed: None,
+        starts_without: None,
         policy: Policy::Session,
         warnings: warnings
             .iter()
@@ -53,6 +54,7 @@ fn change() -> Asking {
         lines: Vec::new(),
         action: "Remove".to_owned(),
         removes: None,
+        edits: None,
     })
 }
 
@@ -131,8 +133,8 @@ fn text(answer: Option<SeatAnswer>) -> Option<String> {
 
 #[test]
 fn a_password_is_typed_once_and_a_new_one_twice() {
-    let confirm = PasswordFor::Confirm {
-        what: "release X".to_owned(),
+    let confirm = PasswordFor::Release {
+        names: vec!["Cloudflare".to_owned()],
     };
     let (mut once, now) = asked(Asking::Password(confirm.clone()));
     assert!(once.on_key(&Key::Enter, now).is_none());

@@ -234,10 +234,8 @@ impl<P: Prompter> Broker<P> {
             .filter(|&index| asked[index].policy == Policy::EachPassword)
             .collect();
         if !strict.is_empty() {
-            let what = strict.iter().map(|&at| asked[at].item.title.clone());
-            if !self
-                .confirm_with_password(first.peer.session, &format!("release {}", list(what)))?
-            {
+            let names = strict.iter().map(|&at| asked[at].item.title.clone());
+            if !self.confirm_with_password(first.peer.session, names.collect())? {
                 decision.released.retain(|index| !strict.contains(index));
             }
         }
@@ -382,10 +380,6 @@ fn fill(batch: &[Request], answer: &Answer) -> Vec<Vec<Answer>> {
         .iter()
         .map(|request| vec![answer.clone(); request.references.len()])
         .collect()
-}
-
-fn list(names: impl Iterator<Item = String>) -> String {
-    names.collect::<Vec<_>>().join(" and ")
 }
 
 pub(super) fn said(error: &SafeError) -> String {

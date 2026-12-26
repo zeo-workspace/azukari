@@ -279,14 +279,32 @@ impl Changes {
     }
 }
 
-/// What differs, one line per field, for the window that asks before a change. First what
-/// decides who gets the value; the note last and cut, so that a long one hides nothing.
-pub fn differences(old: &Details, new: &Details) -> Vec<String> {
-    let expiry = |details: &Details| {
-        details
-            .expires
-            .map_or("never".to_owned(), |d| d.to_string())
-    };
+/// One field that changes. Nothing is the empty text.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Difference {
+    pub field: Field,
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Field {
+    Policy,
+    Hosts,
+    Expires,
+    Variable,
+    Name,
+    Service,
+    Site,
+    Note,
+    Safe,
+}
+
+/// What differs, for the window that asks before a change. First what decides who gets the
+/// value; the note last and cut, so that a long one hides nothing.
+pub fn differences(old: &Details, new: &Details) -> Vec<Difference> {
+    let expiry = |details: &Details| details.expires.map_or_else(String::new, |d| d.to_string());
     let note = |details: &Details| {
         let mut text: String = details.note.chars().take(120).collect();
         if text.len() < details.note.len() {
@@ -294,32 +312,21 @@ pub fn differences(old: &Details, new: &Details) -> Vec<String> {
         }
         text.replace('\n', " ")
     };
+    let word = |details: &Details| details.policy.word().to_owned();
+    let hosts = |details: &Details| details.hosts.join(", ");
     [
-        (
-            "Asked for",
-            old.policy.word().to_owned(),
-            new.policy.word().to_owned(),
-        ),
-        ("Hosts", old.hosts.join(", "), new.hosts.join(", ")),
-        ("Expires", expiry(old), expiry(new)),
-        ("Variable", old.variable.clone(), new.variable.clone()),
-        ("Name", old.name.clone(), new.name.clone()),
-        ("Service", old.service.clone(), new.service.clone()),
-        ("Site", old.site.clone(), new.site.clone()),
-        ("Note", note(old), note(new)),
+        (Field::Policy, word(old), word(new)),
+        (Field::Hosts, hosts(old), hosts(new)),
+        (Field::Expires, expiry(old), expiry(new)),
+        (Field::Variable, old.variable.clone(), new.variable.clone()),
+        (Field::Name, old.name.clone(), new.name.clone()),
+        (Field::Service, old.service.clone(), new.service.clone()),
+        (Field::Site, old.site.clone(), new.site.clone()),
+        (Field::Note, note(old), note(new)),
     ]
     .into_iter()
-    .filter(|(field, before, after)| before != after || (*field == "Note" && old.note != new.note))
-    .map(|(field, old, new)| {
-        let shown = |text: String| {
-            if text.is_empty() {
-                "—".to_owned()
-            } else {
-                text
-            }
-        };
-        format!("{field}: {} → {}", shown(old), shown(new))
-    })
+    .filter(|(field, was, is)| was != is || (*field == Field::Note && old.note != new.note))
+    .map(|(field, old, new)| Difference { field, old, new })
     .collect()
 }
 

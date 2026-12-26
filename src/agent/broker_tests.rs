@@ -105,8 +105,8 @@ fn the_strictest_policy_also_wants_the_password() {
     assert_eq!(scene.decide(&request), ["value of A", "value of B"]);
     assert_eq!(
         scene.asked_passwords()[1],
-        PasswordFor::Confirm {
-            what: "release A".into()
+        PasswordFor::Release {
+            names: vec!["A".into()]
         }
     );
 }

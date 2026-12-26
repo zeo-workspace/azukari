@@ -3,18 +3,18 @@ use crate::agent::commands::{Add, Edit};
 use crate::secret::{Changes, Day, Policy};
 use std::ffi::OsString;
 
-fn args(list: &[&str]) -> Vec<OsString> {
+pub(super) fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
-fn mode(list: &[&str]) -> Mode {
+pub(super) fn mode(list: &[&str]) -> Mode {
     match parse(args(list)) {
         Ok(mode) => mode,
         Err(error) => panic!("{list:?}: {error:?}"),
     }
 }
 
-fn usage(list: &[&str]) -> UsageError {
+pub(super) fn usage(list: &[&str]) -> UsageError {
     match parse(args(list)) {
         Ok(mode) => panic!("{list:?} should fail, got {mode:?}"),
         Err(error) => error,
@@ -24,6 +24,7 @@ fn usage(list: &[&str]) -> UsageError {
 fn exec(names: &[&str], fds: &[&str], command: &[&str]) -> Mode {
     Mode::Exec {
         names: args(names),
+        optional: Vec::new(),
         fds: args(fds),
         command: args(command),
     }
@@ -71,37 +72,6 @@ fn fd_takes_a_name_in_both_spellings() {
     assert_eq!(
         mode(&["--fd", "KEYFILE", "--fd=OTHER", "--", "server"]),
         exec(&[], &["KEYFILE", "OTHER"], &["server"])
-    );
-}
-
-#[test]
-fn a_name_must_be_an_env_name_and_is_reported_by_position() {
-    assert_eq!(
-        usage(&["--fd", "1BAD", "server"]),
-        UsageError::BadName { arg: 2 }
-    );
-    assert_eq!(
-        usage(&["--env=A=B", "server"]),
-        UsageError::BadName { arg: 1 }
-    );
-    assert_eq!(usage(&["--fd"]), UsageError::MissingValue("--fd"));
-    assert_eq!(usage(&["--env"]), UsageError::MissingValue("--env"));
-}
-
-#[test]
-fn a_name_given_twice_is_refused() {
-    // Review L9: one name, one value, one memfd at most.
-    assert_eq!(
-        usage(&["--env", "A", "--env", "A", "server"]),
-        UsageError::DuplicateName { arg: 4 }
-    );
-    assert_eq!(
-        usage(&["--env", "A", "--fd", "A", "server"]),
-        UsageError::DuplicateName { arg: 4 }
-    );
-    assert_eq!(
-        usage(&["--fd=K", "--fd=K", "server"]),
-        UsageError::DuplicateName { arg: 2 }
     );
 }
 

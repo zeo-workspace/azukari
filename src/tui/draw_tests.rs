@@ -81,6 +81,7 @@ fn question(command: &str) -> Asking {
         shared: false,
         command: command.to_owned(),
         jailed: None,
+        starts_without: None,
         policy: Policy::Each,
         warnings,
     };
@@ -158,6 +159,21 @@ fn a_question_shows_the_whole_command_and_its_warnings() {
         assert!(joined.contains("zeoasksfor2secrets"));
         assert!(joined.contains("rrelease1"), "{joined}");
     }
+}
+
+#[test]
+fn a_row_left_out_says_what_that_means() {
+    let mut asked = question("/usr/bin/tool");
+    let Asking::Release(release) = &mut asked else {
+        unreachable!()
+    };
+    release.items[0].starts_without = Some(false);
+    release.items[1].starts_without = Some(true);
+    let mut app = app(1);
+    ask(&mut app, asked);
+    // The second one starts unticked, for its warning.
+    let shown = screen(&app, 80, 50).concat();
+    assert!(shown.contains("Starts without it") && !shown.contains("Does not start"));
 }
 
 #[test]
@@ -245,6 +261,7 @@ fn a_change_shows_its_lines_and_what_the_key_does() {
         lines: vec!["It is asked for by 2 commands".to_owned()],
         action: "Remove".to_owned(),
         removes: None,
+        edits: None,
     };
     ask(&mut app, Asking::Change(change));
     let shown = screen(&app, 80, 12);

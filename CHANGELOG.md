@@ -37,10 +37,16 @@ project.
   interface. The operator allows it with the password, which the application never sees and which
   is asked for with the first question, not before. What azukari says comes in
   English and as data, so the application can word it in its operator's language.
+- **`--optional NAME`, a key the command can start without.** It is `--env NAME`, and when you release
+  another key and not this one, the command starts without the variable. Before, one box left empty
+  stopped the whole command. The question says on that row whether the command starts without it.
 - **An application can tell when a command it started has an old value**: the JSON of `azukari list`
   says since when each value is the one stored (`value_since_s`), `--if-open` never asks for the
   password, and `azukari status --json` says which folder to watch (`kept_in`).
 - **GTK 4 windows** on GNOME, beside the Kirigami ones on Plasma.
+- **The windows speak Portuguese** when the desktop does (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`,
+  `LANG`), and English otherwise. `azukari tui`, the commands and the messages to other programs stay
+  in English.
 - **azukari understands the command line of kekkai** (and of ai-jail). The question shows first the
   program that runs inside the jail and where the jail sends the key; the jail's own options, some
   forty of them when Zeo starts it, open with a click (`o` in the terminal). A key that would go to a

@@ -76,6 +76,7 @@ pub fn peer(session: i32, command: &str) -> crate::agent::peer::Peer {
         },
         command: command.split(' ').map(str::to_owned).collect(),
         sends: Vec::new(),
+        optional: Vec::new(),
         seat: None,
     }
 }

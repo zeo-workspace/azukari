@@ -153,15 +153,13 @@ impl<P: Prompter> Broker<P> {
         Ok(false)
     }
 
-    /// Whether the operator typed the password again, to do `what`.
+    /// Whether the operator typed the password again, to release the secrets of these names.
     pub(super) fn confirm_with_password(
         &self,
         session: Process,
-        what: &str,
+        names: Vec<String>,
     ) -> Result<bool, String> {
-        let asked = PasswordFor::Confirm {
-            what: what.to_owned(),
-        };
+        let asked = PasswordFor::Release { names };
         let Some(password) = self.prompter.password(session, &asked)? else {
             return Ok(false);
         };
