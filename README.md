@@ -98,7 +98,7 @@ Each project has a safe of its own, and one more is shared by all of them:
 ```text
 ~/.local/share/azukari/
   agents.kdbx          opened by your password; holds only the keys of the others
-  compartments/*.kdbx  one per project, and the shared one
+  compartments/*.kdbx  one per project, the shared one, and the list of what exists, without values
 ```
 
 **The password opens only what is in use**: the project the command runs in, the shared safe,
