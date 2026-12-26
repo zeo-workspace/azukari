@@ -5,13 +5,19 @@ use super::peer::{Peer, Process, is_started_by_its_session};
 use super::vault::Wanted;
 use super::window::{PasswordFor, Prompter};
 use crate::safe::SafeError;
+use crate::secret::Home;
 use zeroize::Zeroizing;
 
 const PASSWORD_TRIES: u8 = 3;
 
 impl<P: Prompter> Broker<P> {
-    /// `password: None` asks for it.
-    pub fn create(&self, peer: &Peer, password: Option<Zeroizing<String>>) -> Result<bool, String> {
+    /// `password: None` asks for it. It makes the compartments of `homes` too.
+    pub fn create(
+        &self,
+        peer: &Peer,
+        password: Option<Zeroizing<String>>,
+        homes: Vec<Home>,
+    ) -> Result<bool, String> {
         let _asking = self.ask_alone();
         // Before asking for a password that would not be used.
         if self.state().vault.exists() {
@@ -28,9 +34,13 @@ impl<P: Prompter> Broker<P> {
             },
         };
         let now = (self.now)();
+        let wanted = Wanted {
+            homes,
+            ..Wanted::default()
+        };
         self.state()
             .vault
-            .create(&password, now)
+            .create(&password, &wanted, now)
             .map_err(|e| said(&e))?;
         Ok(true)
     }

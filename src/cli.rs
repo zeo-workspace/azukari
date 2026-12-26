@@ -202,6 +202,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, UsageErro
         "check" => parse_check(args),
         "import" => parse_import(args),
         "get" => Ok(Mode::Get(only_operand(args, "get")?)),
+        "init" => parse_init(args),
         "rm" => Ok(Mode::Safe(Command::Remove(only_operand(args, "rm")?))),
         "add" => parse_add(args),
         "edit" => parse_edit(args),
@@ -305,7 +306,6 @@ fn parse_plain(
     }
     let [first, second, third] = given;
     Ok(match name {
-        "init" => Mode::Safe(Command::Init),
         "open" => Mode::Safe(Command::Open),
         "lock" => Mode::Safe(Command::Lock),
         "status" => Mode::Safe(Command::Status { json: first }),
@@ -318,6 +318,21 @@ fn parse_plain(
         "attach" => Mode::Attach,
         _ => Mode::Agent { background: first },
     })
+}
+
+/// `azukari init [--project DIR]`
+fn parse_init(mut args: Args<impl Iterator<Item = OsString>>) -> Result<Mode, UsageError> {
+    let mut project = None;
+    while let Some((at, arg)) = args.step() {
+        match arg {
+            Arg::Option(name, inline) if name == "--project" && project.is_none() => {
+                project = Some(PathBuf::from(args.value("--project", at, inline)?.1));
+            }
+            Arg::Option(..) => return Err(UsageError::UnknownOption { arg: at }),
+            Arg::Operand(_) => return Err(UsageError::ExtraArgument { arg: at }),
+        }
+    }
+    Ok(Mode::Safe(Command::Init { project }))
 }
 
 /// `azukari agent --helper PARENT PROGRAM [ARG]...`

@@ -120,7 +120,7 @@ pub fn scene_with(name: &str, secrets: &[(Home, Details)]) -> Scene {
         homes: secrets.iter().map(|(home, _)| home.clone()).collect(),
         ..Wanted::default()
     };
-    vault.create(PASSWORD, clock()).unwrap();
+    vault.create(PASSWORD, &Wanted::default(), clock()).unwrap();
     vault.unlock(PASSWORD, &wanted, clock()).unwrap();
     let ids = secrets
         .iter()

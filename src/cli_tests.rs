@@ -366,7 +366,13 @@ fn edit_says_what_to_change() {
 #[test]
 fn the_plain_commands_take_their_flags_and_nothing_else() {
     for (list, expected) in [
-        (&["init"][..], Command::Init),
+        (&["init"][..], Command::Init { project: None }),
+        (
+            &["init", "--project=/work/shop"][..],
+            Command::Init {
+                project: Some("/work/shop".into()),
+            },
+        ),
         (&["open"][..], Command::Open),
         (&["lock"][..], Command::Lock),
         (&["status", "--json"][..], Command::Status { json: true }),

@@ -78,9 +78,9 @@ impl Vault {
         self.index.is_some()
     }
 
-    pub fn create(&mut self, password: &str, now: Now) -> Result<(), SafeError> {
+    pub fn create(&mut self, password: &str, wanted: &Wanted, now: Now) -> Result<(), SafeError> {
         let ring = Ring::create(&self.path, password)?;
-        self.take_from(ring, &Wanted::default(), now)
+        self.take_from(ring, wanted, now)
     }
 
     pub fn accepts(&self, password: &str) -> Result<bool, SafeError> {
@@ -291,8 +291,16 @@ impl Vault {
         let compartment = self.compartment_mut(&place)?;
         compartment.refresh()?;
         let known = compartment.same(&details.variable, value);
-        if known.is_none() {
-            compartment.add(&id, details, value)?;
+        match known
+            .as_ref()
+            .map(|known| (known, compartment.details(known)))
+        {
+            None => compartment.add(&id, details, value)?,
+            // What was not said of it before would be lost without a word.
+            Some((known, Some(old))) if old.told_by(details) != old => {
+                compartment.edit(known, &old.told_by(details), None)?;
+            }
+            Some(_) => {}
         }
         self.sync(&place)?;
         Ok(known.map_or((id, true), |known| (known, false)))

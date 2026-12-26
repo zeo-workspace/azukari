@@ -29,6 +29,8 @@ project.
   without a window; with `--answer-all`, or without a graphical screen, what every command asks for.
 - **A safe for each project, and one shared.** The password opens only the ones in use, not
   everything. KeePassXC opens `agents.kdbx` and with it all the others.
+- **`azukari init --project DIR`** makes the safe and that project's with one password. Without it,
+  the first key of a project asks for the password again.
 - **What a key is for**: name, service, site, note, the last day it works (`--expires`) and the hosts
   it may be sent to (`--hosts`). A key past its day is not released, and the list says
   so.
@@ -58,6 +60,7 @@ project.
 - **References are `[azukari:VARIABLE:ID]`**, or `[azukari:ID]` to show the code alone
   (`--code-only`). The ID is random, so renaming a key breaks nothing.
 - `azukari add` takes the variable and prints the reference; it took the reference before.
+- `azukari add` with a value it already has takes what was not said of it before, such as its hosts.
 - A command outside the project a key belongs to is asked about every time.
 - A question about keys that are asked for every time no longer offers how long to release them.
 - `NPM_CONFIG_GLOBALCONFIG`, `NPM_CONFIG_PREFIX` and `OPENSSL_CONF` are no longer warned about when

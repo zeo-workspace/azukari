@@ -38,6 +38,11 @@ pub fn ask_password(
         talk.say(&format!("SETTITLE azukari: {}", escape(title)))?;
         talk.say(&format!("SETDESC {}", escape(&text)))?;
         talk.say(&format!("SETPROMPT {prompt}"))?;
+        // A pinentry has its own words for these, in English unless it was translated.
+        if language == Language::Portuguese {
+            talk.say("SETOK OK")?;
+            talk.say("SETCANCEL Cancelar")?;
+        }
         // Without it, a password left on screen holds every later request.
         let _ = talk.say(&format!("SETTIMEOUT {}", ANSWER_TIME.as_secs()));
         if repeat {

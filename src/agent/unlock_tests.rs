@@ -116,10 +116,24 @@ fn a_safe_made_from_the_terminal_asks_nobody() {
     let scene = scene("unlock-create", &[]);
     let me = here("azukari tui");
     let password = |text: &str| Some(Zeroizing::new(text.to_owned()));
-    assert!(scene.broker.create(&me, password("x")).is_err());
+    assert!(scene.broker.create(&me, password("x"), Vec::new()).is_err());
     std::fs::remove_dir_all(scene.path.parent().unwrap()).unwrap();
-    assert!(scene.broker.create(&me, password("")).is_err());
-    assert_eq!(scene.broker.create(&me, password("chosen")), Ok(true));
+    assert!(scene.broker.create(&me, password(""), Vec::new()).is_err());
+    let shop = scene.path.with_file_name("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    let homes = vec![Home::Project(shop.clone())];
+    assert_eq!(
+        scene.broker.create(&me, password("chosen"), homes),
+        Ok(true)
+    );
+    // Its first secret does not ask for the password again.
+    let listing = scene.broker.list(&me, true).unwrap().unwrap();
+    assert!(
+        listing
+            .places
+            .iter()
+            .any(|one| one.open && one.place.folders == [shop.clone()])
+    );
     assert_eq!(scene.broker.prove(&me, "chosen"), Ok(true));
     assert_eq!(scene.asked_passwords(), []);
 }

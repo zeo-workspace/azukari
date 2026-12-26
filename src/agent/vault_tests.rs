@@ -23,7 +23,7 @@ fn storing(home: &Home) -> Wanted {
 /// One secret in each of `/w/a`, `/w/b` and the shared compartment, and the vault closed.
 fn three(name: &str) -> (Vault, [Id; 3]) {
     let mut vault = Vault::new(temp_dir(name).join("azukari/agents.kdbx"));
-    vault.create(PASSWORD, NOW).unwrap();
+    vault.create(PASSWORD, &Wanted::default(), NOW).unwrap();
     let homes = [
         Home::Project("/w/a".into()),
         Home::Project("/w/b".into()),
@@ -110,6 +110,23 @@ fn the_same_token_twice_is_one_secret() {
     assert_eq!(vault.add(&home, &details, &value), Ok((a.clone(), false)));
     let (other, new) = vault.add(&home, &details, "another").unwrap();
     assert!(new && other != a);
+
+    // What was not said of it is taken, and what was said stays.
+    let hosts = |host: &str| Details {
+        note: "for the deploy".to_owned(),
+        hosts: vec![host.to_owned()],
+        ..details.clone()
+    };
+    for host in ["api.example.com", "other.example.com"] {
+        assert_eq!(
+            vault.add(&home, &hosts(host), &value),
+            Ok((a.clone(), false))
+        );
+    }
+    match vault.find(&a) {
+        Found::One(kept, _) => assert_eq!(*kept, hosts("api.example.com")),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -209,7 +226,7 @@ fn a_home_folder_is_no_project() {
 #[test]
 fn one_password_opens_every_place_something_is_stored_in() {
     let mut vault = Vault::new(temp_dir("vault-several").join("agents.kdbx"));
-    vault.create(PASSWORD, NOW).unwrap();
+    vault.create(PASSWORD, &Wanted::default(), NOW).unwrap();
     let homes = vec![
         Home::Project("/w/a".into()),
         Home::Shared,

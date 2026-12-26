@@ -20,7 +20,10 @@ const MAX_VALUE: u64 = 512 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Command {
-    Init,
+    Init {
+        /// The first project, whose safe the same password makes.
+        project: Option<PathBuf>,
+    },
     Open,
     Lock,
     Status {
@@ -93,7 +96,7 @@ fn execute(
     if !exists
         && !matches!(
             command,
-            Command::Init | Command::Lock | Command::Status { .. }
+            Command::Init { .. } | Command::Lock | Command::Status { .. }
         )
     {
         return Err(Some(failure(
@@ -104,7 +107,14 @@ fn execute(
     let reply = match command {
         Command::Lock => lock(paths),
         Command::Status { .. } => call(paths, &Call::Status, false),
-        Command::Init => call(paths, &Call::Create { password: None }, true),
+        Command::Init { project } => {
+            let project = project.clone().map(Where::Project);
+            let request = Call::Create {
+                password: None,
+                homes: project.iter().map(home).collect::<Result<_, _>>()?,
+            };
+            call(paths, &request, true)
+        }
         Command::Open => call(paths, &Call::Open, true),
         // An agent started for this would have nothing open.
         Command::List { if_open, .. } => call(paths, &Call::List { if_open: *if_open }, !*if_open),

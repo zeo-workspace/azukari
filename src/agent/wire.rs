@@ -95,6 +95,8 @@ pub enum Call {
     /// `password: None` asks for it.
     Create {
         password: Option<Zeroizing<String>>,
+        /// Whose compartment to make with it: later that takes the password again.
+        homes: Vec<Home>,
     },
     Open,
     /// Keeps this connection, to answer questions instead of a window (`seat.rs`).

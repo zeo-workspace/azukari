@@ -97,7 +97,7 @@ impl<P: Prompter> Agent<P> {
                 Ok(known) => Reply::Was(known),
                 Err(detail) => refused("failed", &detail),
             },
-            Call::Create { password } => done(self.broker.create(peer, password)),
+            Call::Create { password, homes } => done(self.broker.create(peer, password, homes)),
             Call::Open => done(self.broker.open(peer)),
             Call::Attach => match peer.seat {
                 // It proves itself with its first call.

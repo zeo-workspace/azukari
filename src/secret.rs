@@ -141,6 +141,24 @@ impl Details {
             .join(" · ")
     }
 
+    /// These, with what they do not say taken from `newer`. What they say stays.
+    #[must_use]
+    pub fn told_by(&self, newer: &Self) -> Self {
+        let either = |old: &String, new: &String| if old.is_empty() { new } else { old }.clone();
+        Self {
+            name: either(&self.name, &newer.name),
+            service: either(&self.service, &newer.service),
+            site: either(&self.site, &newer.site),
+            note: either(&self.note, &newer.note),
+            hosts: if self.hosts.is_empty() {
+                newer.hosts.clone()
+            } else {
+                self.hosts.clone()
+            },
+            ..self.clone()
+        }
+    }
+
     /// Whether every field can be kept and shown. The message never quotes a field: the
     /// value may have been pasted into the wrong one.
     pub fn check(&self) -> Result<(), String> {

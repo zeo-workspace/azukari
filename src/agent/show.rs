@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 pub fn done(command: &Command, paths: &Paths) -> String {
     let text = match command {
-        Command::Init => {
+        Command::Init { .. } => {
             return format!(
                 "The safe is at {}.\nKeep a copy of its folder and of the password: without \
                  either, the keys are gone.\n",

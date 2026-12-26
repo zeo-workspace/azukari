@@ -196,8 +196,11 @@ impl App {
                     }
                     entry.busy = true;
                     self.password = Some(first);
-                    let password = Some(typed);
-                    return vec![call(Call::Create { password }, What::Create)];
+                    let create = Call::Create {
+                        password: Some(typed),
+                        homes: Vec::new(),
+                    };
+                    return vec![call(create, What::Create)];
                 }
                 entry.busy = true;
                 return vec![self.prove(typed)];

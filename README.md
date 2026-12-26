@@ -113,7 +113,7 @@ revokes every approval.
 - **Copy the whole folder** to back it up. Without it or its password the keys are gone; nobody
   can recover them.
 - The first secret of a new project asks for the password again: the new safe's key has to go
-  under it.
+  under it. `azukari init --project DIR` makes the first project's safe with the password you choose.
 
 ## Commands
 
@@ -123,7 +123,8 @@ azukari --headers NAME=VALUE...
 azukari get REF
 azukari check [--json] [--env NAME]... [FILE]...
 azukari tui [--answer-all]
-azukari init | open | lock | status [--json]
+azukari init [--project DIR]
+azukari open | lock | status [--json]
 azukari list [--all] [--json] [--if-open]
 azukari add [PLACE] [FIELD]... [--stdin] [--json] [--code-only] VARIABLE
 azukari edit [PLACE] [FIELD]... [--new-value] REF

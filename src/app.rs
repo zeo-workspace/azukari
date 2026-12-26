@@ -48,7 +48,8 @@ Run a command:
 
 Keep secrets:
   azukari tui [--answer-all]
-  azukari init | open | lock | status [--json]
+  azukari init [--project DIR]
+  azukari open | lock | status [--json]
   azukari list [--all] [--json] [--if-open]
   azukari add [PLACE] [FIELD]... [--stdin] [--json] [--code-only] VARIABLE
   azukari edit [PLACE] [FIELD]... [--new-value] REF
@@ -58,7 +59,8 @@ Keep secrets:
   tui             all of this in the terminal. While it is open, what commands of the same
                   terminal ask for is answered there, without a window; --answer-all (the
                   default without a graphical screen): what every command asks for
-  init            create the safe and choose its password
+  init            create the safe and choose its password; with --project, the
+                  safe of the project in DIR too
   open, lock      open it now; close it and revoke every approval
   status          what is open, and what is approved
   list            the secrets of this project and the shared ones, without values; --all:
