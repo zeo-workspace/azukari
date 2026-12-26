@@ -54,7 +54,8 @@ project.
   program that runs inside the jail and where the jail sends the key; the jail's own options, some
   forty of them when Zeo starts it, open with a click (`o` in the terminal). A key that would go to a
   host that is not among its own is asked about every time. A line with an option azukari does not
-  know is shown whole.
+  know is shown whole. What the jail picks anew in each run, its processors and the names of its
+  logs, does not make an approval ask again.
 
 ### Changed
 

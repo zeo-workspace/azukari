@@ -18,17 +18,17 @@ fn sent(name: &str, hosts: &[&str], leaks: bool) -> Sent {
 }
 
 #[test]
-fn the_names_of_a_runs_reports_are_no_part_of_the_approval() {
+fn what_a_run_picks_for_itself_is_no_part_of_the_approval() {
     let run = |n: u8| {
         words(&format!(
-            "/usr/bin/kekkai --rw-map /w --egress-log /l/{n} --run-summary=/s/{n} -- claude"
+            "/usr/bin/kekkai --rw-map /w --cpus {n}-7 --egress-log /l/{n} --run-summary=/s/{n} -- claude"
         ))
     };
     assert_ne!(run(1), run(2));
     assert_eq!(identity(&run(1)), identity(&run(2)));
     assert_eq!(
         identity(&run(1)).join(" "),
-        "/usr/bin/kekkai --rw-map /w --egress-log … --run-summary=… -- claude"
+        "/usr/bin/kekkai --rw-map /w --cpus … --egress-log … --run-summary=… -- claude"
     );
 }
 
@@ -46,6 +46,9 @@ fn everything_else_is() {
         "kekkai -x --egress-log /l/1 -- tool",
         // The name of a report is only the value here, and /bin/x is what runs.
         "kekkai --mask --egress-log /bin/x -- tool",
+        "kekkai --mask --cpus /bin/x -- tool",
+        // How much it gets is a setting, and not which free processors a run found.
+        "kekkai --cpu-quota 400 --memory 4096 -- tool",
         // Cut short: there is no name to leave out.
         "kekkai --egress-log",
         "",

@@ -28,9 +28,10 @@ const ALONE: &str = "agent-state allow-loopback-connect allow-loopback-listen al
     network overlay-system pictures private-home prompt-hosts protect-git-metadata rlimits \
     save-config seccomp ssh status-bar syscall-view systemd-user tailscale teardown-report \
     terminal-appearance terminal-passthrough toolchains update-check verbose worktree x11";
-/// Files the jail writes about its own run, with a new name each time. They change nothing
-/// about what runs or where the value goes, and are no part of what is approved.
-const REPORTS: [&str; 2] = ["egress-log", "run-summary"];
+/// What is new in each run: which processors were free, and the names of the files the jail
+/// writes about itself. It changes nothing about what runs or where the value goes, and is no
+/// part of what is approved.
+const PER_RUN: [&str; 3] = ["cpus", "egress-log", "run-summary"];
 /// The second one lets the jail start without the value; where it goes is the same.
 const SECRETS: [&str; 2] = ["secret", "secret-if-set"];
 
@@ -103,12 +104,12 @@ fn separator(command: &[String]) -> usize {
         .unwrap_or(command.len())
 }
 
-/// The command as an approval knows it: without the names of this run's reports.
+/// The command as an approval knows it: without what this run picked for itself.
 pub fn identity(command: &[String]) -> Vec<String> {
     let mut identity = command.to_vec();
     let options = read(command).map(|line| line.options).unwrap_or_default();
     for option in options {
-        if !REPORTS.contains(&option.name) {
+        if !PER_RUN.contains(&option.name) {
             continue;
         }
         let last = option.words.end - 1;
