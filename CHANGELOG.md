@@ -8,8 +8,9 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
-This will be 0.4.0. azukari now stands alone: no keyring, no desktop needed, and a safe for each
-project.
+## [0.4.0] — 2026-12-26
+
+azukari now stands alone: no keyring, no desktop needed, and a safe for each project.
 
 ### Before you update
 
