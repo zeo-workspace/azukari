@@ -99,6 +99,32 @@ fn commands_started_together_share_one_window() {
     assert_eq!(home.windows(), 1);
 }
 
+/// As a project that opens: a server asks at once, and the agent while the password is typed.
+#[test]
+fn a_command_started_while_the_password_is_typed_shares_the_window() {
+    let home = TestHome::with_key("meanwhile", &[]);
+    assert!(home.run(&["lock"]).status.success());
+    let before = home.asked_for("Open");
+    let password = format!("slow password {PASSWORD}");
+    home.script(&[&password, "release 0,1 session"]);
+    let start = |n: u8| {
+        let script = format!("echo {n} $KEY");
+        home.command(&["--env", "KEY", "--", "sh", "-c", &script])
+            .spawn()
+            .unwrap()
+    };
+    let first = start(1);
+    until("the password is asked for", || {
+        home.asked_for("Open") == before + 1
+    });
+    let second = start(2);
+    for (n, child) in [(1, first), (2, second)] {
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(said(&out), format!("{n} {VALUE}"), "{}", complained(&out));
+    }
+    assert_eq!((home.asked_for("Open"), home.windows()), (before + 1, 1));
+}
+
 #[test]
 fn a_yes_that_came_too_late_serves_the_next_try() {
     let home = TestHome::with_key("late", &["slow release 0 session"]);

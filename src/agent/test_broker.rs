@@ -186,7 +186,18 @@ impl Scene {
     }
 
     pub fn decide(&self, request: &Request) -> Vec<String> {
-        words(&self.broker.decide(std::slice::from_ref(request))[0])
+        self.decide_together(vec![request.clone()], Vec::new)
+            .remove(0)
+    }
+
+    /// `late` is what arrived while the password was typed.
+    pub fn decide_together(
+        &self,
+        requests: Vec<Request>,
+        late: impl FnOnce() -> Vec<Request>,
+    ) -> Vec<Vec<String>> {
+        let answers = self.broker.decide(requests, late);
+        answers.iter().map(|one| words(one)).collect()
     }
 
     pub fn known(&self, request: &Request) -> Option<Vec<String>> {

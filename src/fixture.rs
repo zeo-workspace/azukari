@@ -80,7 +80,7 @@ impl Keeper for Store {
 }
 
 /// Names a file of answers, one per line, in the order they are used: `password TEXT`,
-/// `release 0,2 session`, `slow release 0 session` (after two seconds), `yes`, or `no`.
+/// `release 0,2 session`, `yes`, or `no`. With `slow ` before it, it takes two seconds.
 pub const SCRIPT: &str = "AZUKARI_TEST_SCRIPT";
 
 /// The operator of the integration tests. What was asked is appended to `FILE.asked`.
@@ -111,7 +111,12 @@ impl Script {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let line = text.lines().nth(*next).ok_or("the script ended")?;
         *next += 1;
-        Ok(line.to_owned())
+        drop(next);
+        let answer = line.strip_prefix("slow ");
+        if answer.is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        Ok(answer.unwrap_or(line).to_owned())
     }
 }
 
@@ -128,11 +133,7 @@ impl Prompter for Script {
     }
 
     fn approve(&self, question: &Question) -> Result<Option<Decision>, String> {
-        let mut line = self.answer(&format!("{question:?}"))?;
-        if let Some(rest) = line.strip_prefix("slow ") {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            line = rest.to_owned();
-        }
+        let line = self.answer(&format!("{question:?}"))?;
         let words: Vec<&str> = line.split(' ').collect();
         let ["release", positions, lasts] = words[..] else {
             return Ok(None);

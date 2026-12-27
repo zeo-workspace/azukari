@@ -119,20 +119,27 @@ impl<P: Prompter> Broker<P> {
     }
 
     /// Decides for requests of one session and folder together: at most one password, one
-    /// window.
-    pub fn decide(&self, batch: &[Request]) -> Vec<Vec<Answer>> {
+    /// window. Typing the password takes a while, and a project that opens goes on asking:
+    /// `late` gives what arrived meanwhile, and its answers come last.
+    pub fn decide(
+        &self,
+        mut batch: Vec<Request>,
+        late: impl FnOnce() -> Vec<Request>,
+    ) -> Vec<Vec<Answer>> {
         let _asking = self.ask_alone();
-        let wanted = Wanted {
-            ids: each(batch).map(|(_, id)| id.clone()).collect(),
-            folder: batch
-                .first()
-                .map(|request| request.peer.purpose.folder.clone()),
-            homes: Vec::new(),
-        };
         let Some(session) = batch.first().map(|request| request.peer.session) else {
             return Vec::new();
         };
-        match self.ensure_open(session, &wanted) {
+        let mut opened = self.ensure_open(session, &wanted(&batch));
+        let late = late();
+        if !late.is_empty() {
+            batch.extend(late);
+            if opened == Ok(true) {
+                opened = self.ensure_open(session, &wanted(&batch));
+            }
+        }
+        let batch = batch.as_slice();
+        match opened {
             Ok(true) => {}
             Ok(false) => {
                 let mut state = self.state();
@@ -366,6 +373,17 @@ impl<P: Prompter> Broker<P> {
 
     pub(super) fn ask_alone(&self) -> MutexGuard<'_, ()> {
         hold(&self.asking)
+    }
+}
+
+/// What has to be open to answer them.
+fn wanted(batch: &[Request]) -> Wanted {
+    Wanted {
+        ids: each(batch).map(|(_, id)| id.clone()).collect(),
+        folder: batch
+            .first()
+            .map(|request| request.peer.purpose.folder.clone()),
+        homes: Vec::new(),
     }
 }
 

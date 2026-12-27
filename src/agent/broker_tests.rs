@@ -15,10 +15,9 @@ fn several_servers_get_one_password_and_one_window() {
     scene
         .passwords(&[Some(PASSWORD)])
         .decisions(vec![yes(&[0], Scope::Session)]);
-    let batch = [scene.asks("npx one", &[0]), scene.asks("two", &[1, 0])];
-    let answers = scene.broker.decide(&batch);
+    let batch = vec![scene.asks("npx one", &[0]), scene.asks("two", &[1, 0])];
     // The one left unticked does not start; the others do. A for `two` was a row of its own.
-    let answers: Vec<_> = answers.iter().map(|one| words(one)).collect();
+    let answers = scene.decide_together(batch, Vec::new);
     let released = answers.iter().flatten().filter(|a| *a == "value of A");
     assert_eq!(released.count(), 1, "{answers:?}");
     let questions = scene.questions();
@@ -189,6 +188,43 @@ fn three_wrong_passwords_or_a_cancel_release_nothing() {
 }
 
 #[test]
+fn what_is_asked_while_the_password_is_typed_shares_the_window() {
+    let of_project = |folder: &str, name| (project(folder), Details::for_variable(name));
+    let secrets = [
+        of_project("/work", "A"),
+        of_project("/work", "B"),
+        of_project("/other", "C"),
+    ];
+    // The second one also needs a compartment the first password did not open.
+    for (late, passwords, value) in [(1, 1, "value of B"), (2, 2, "value of C")] {
+        let scene = scene_with(&format!("broker-late-{late}"), &secrets);
+        scene
+            .passwords(&vec![Some(PASSWORD); passwords])
+            .decisions(vec![yes(&[0, 1], Scope::Session)]);
+        let answers = scene.decide_together(vec![scene.asks("server", &[0])], || {
+            assert_eq!(scene.asked_passwords().len(), 1, "it is typed already");
+            vec![scene.asks("agent", &[late])]
+        });
+        assert_eq!(answers, [["value of A"], [value]]);
+        assert_eq!(scene.questions().len(), 1);
+        assert_eq!(scene.asked_passwords().len(), passwords);
+    }
+}
+
+#[test]
+fn a_password_not_given_answers_what_was_asked_meanwhile_too() {
+    let scene = scene(
+        "broker-late-no",
+        &[("A", Policy::Session), ("B", Policy::Session)],
+    );
+    scene.passwords(&[None]);
+    let late = scene.asks("agent", &[1]);
+    let answers = scene.decide_together(vec![scene.asks("server", &[0])], || vec![late.clone()]);
+    assert_eq!(answers, [["denied"], ["denied"]]);
+    assert_eq!(scene.asked_passwords().len(), 1);
+}
+
+#[test]
 fn an_answer_to_a_window_older_than_a_lock_is_void() {
     struct LocksMeanwhile(std::sync::OnceLock<std::sync::Weak<Broker<Self>>>, Id);
     impl Prompter for LocksMeanwhile {
@@ -220,7 +256,7 @@ fn an_answer_to_a_window_older_than_a_lock_is_void() {
     let _ = broker.prompter.0.set(std::sync::Arc::downgrade(&broker));
     let request = scene.asks("server", &[0]);
     assert_eq!(
-        words(&broker.decide(std::slice::from_ref(&request))[0]),
+        words(&broker.decide(vec![request], Vec::new)[0]),
         ["denied"]
     );
     assert_eq!(broker.status().active, []);
@@ -422,7 +458,9 @@ fn an_expired_secret_is_not_released() {
     };
     let scene = scene_with("broker-expired", &[(project("/work"), details)]);
     scene.passwords(&[Some(PASSWORD)]);
-    let answers = scene.broker.decide(&[scene.asks("server", &[0])]);
+    let answers = scene
+        .broker
+        .decide(vec![scene.asks("server", &[0])], Vec::new);
     let Answer::Failed(why) = &answers[0][0] else {
         panic!("{answers:?}");
     };

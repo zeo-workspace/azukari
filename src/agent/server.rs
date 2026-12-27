@@ -189,9 +189,17 @@ impl<P: Prompter> Agent<P> {
             }
             std::thread::sleep(GATHER);
             waiting.extend(incoming.try_iter());
-            let batch = take_batch(&mut waiting);
-            let requests: Vec<Request> = batch.iter().map(|w| w.request.clone()).collect();
-            let answers = self.broker.decide(&requests);
+            let mut batch = take_batch(&mut waiting);
+            let Some(first) = batch.first().map(|one| one.request.clone()) else {
+                continue;
+            };
+            let answers = self.broker.decide(requests(&batch), || {
+                waiting.extend(incoming.try_iter());
+                let late = take_alike(&mut waiting, &first);
+                let requests = requests(&late);
+                batch.extend(late);
+                requests
+            });
             for (one, answers) in batch.into_iter().zip(answers) {
                 // A client that gave up is gone; the approval stays for its next try.
                 let _ = one.reply.send(answers);
@@ -310,17 +318,25 @@ impl<P: Prompter> Agent<P> {
 
 /// The first request and every other of the same session and folder, in order.
 fn take_batch(waiting: &mut Vec<Waiting>) -> Vec<Waiting> {
+    match waiting.first().map(|one| one.request.clone()) {
+        Some(first) => take_alike(waiting, &first),
+        None => Vec::new(),
+    }
+}
+
+/// The ones of the same session and folder as `first`.
+fn take_alike(waiting: &mut Vec<Waiting>, first: &Request) -> Vec<Waiting> {
     waiting.truncate(MAX_WAITING);
-    let Some(first) = waiting.first() else {
-        return Vec::new();
-    };
-    let session = first.request.peer.session;
-    let folder = first.request.peer.purpose.folder.clone();
+    let (session, folder) = (first.peer.session, &first.peer.purpose.folder);
     waiting
         .extract_if(.., |one| {
-            one.request.peer.session == session && one.request.peer.purpose.folder == folder
+            one.request.peer.session == session && one.request.peer.purpose.folder == *folder
         })
         .collect()
+}
+
+fn requests(batch: &[Waiting]) -> Vec<Request> {
+    batch.iter().map(|one| one.request.clone()).collect()
 }
 
 fn unknown_peer(error: &PeerError) -> Reply {
