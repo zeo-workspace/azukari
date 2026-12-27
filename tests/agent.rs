@@ -125,6 +125,43 @@ fn a_command_started_while_the_password_is_typed_shares_the_window() {
     assert_eq!((home.asked_for("Open"), home.windows()), (before + 1, 1));
 }
 
+/// As Zeo starts an agent in a jail: it lists the secrets first, and that waits for the password
+/// too, whoever of the two asked for it.
+#[test]
+fn a_command_that_had_to_list_first_shares_the_window() {
+    for list_asks in [false, true] {
+        let home = TestHome::with_key(&format!("list-first-{list_asks}"), &[]);
+        assert!(home.run(&["lock"]).status.success());
+        let before = home.asked_for("Open");
+        let password = format!("slow password {PASSWORD}");
+        home.script(&[&password, "release 0,1 session"]);
+        let start = |n: u8| {
+            let script = format!("echo {n} $KEY");
+            let args = ["--env", "KEY", "--", "sh", "-c", &script];
+            home.command(&args).spawn().unwrap()
+        };
+        let list = || home.command(&["list", "--json"]).spawn().unwrap();
+        let asked = || home.asked_for("Open") == before + 1;
+        let (first, listed) = if list_asks {
+            let listed = list();
+            until("the password is asked for", asked);
+            (start(1), listed)
+        } else {
+            let first = start(1);
+            until("the password is asked for", asked);
+            (first, list())
+        };
+        let out = listed.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", complained(&out));
+        let second = start(2);
+        for (n, child) in [(1, first), (2, second)] {
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(said(&out), format!("{n} {VALUE}"), "{}", complained(&out));
+        }
+        assert_eq!((home.asked_for("Open"), home.windows()), (before + 1, 1));
+    }
+}
+
 #[test]
 fn a_yes_that_came_too_late_serves_the_next_try() {
     let home = TestHome::with_key("late", &["slow release 0 session"]);

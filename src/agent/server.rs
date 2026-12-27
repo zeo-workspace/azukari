@@ -20,6 +20,9 @@ use std::time::Duration;
 /// How long requests that arrive together are gathered before the window opens. A
 /// project starts its servers within this.
 const GATHER: Duration = Duration::from_secs(1);
+/// The same once more when the safe was closed until now. Zeo lists the secrets before it starts
+/// an agent in a jail, which waits for the password as well, and asks for them 0.02 s after it.
+const GATHER_AFTER_PASSWORD: Duration = Duration::from_millis(500);
 /// For the greeting to arrive whole; nobody types it.
 const GREETING_TIME: Duration = Duration::from_secs(5);
 /// For the request after it: `add --stdin` may wait for the program that writes the value.
@@ -193,7 +196,10 @@ impl<P: Prompter> Agent<P> {
             let Some(first) = batch.first().map(|one| one.request.clone()) else {
                 continue;
             };
-            let answers = self.broker.decide(requests(&batch), || {
+            let answers = self.broker.decide(requests(&batch), |just_opened| {
+                if just_opened {
+                    std::thread::sleep(GATHER_AFTER_PASSWORD);
+                }
                 waiting.extend(incoming.try_iter());
                 let late = take_alike(&mut waiting, &first);
                 let requests = requests(&late);

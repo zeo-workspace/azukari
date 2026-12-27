@@ -17,7 +17,7 @@ fn several_servers_get_one_password_and_one_window() {
         .decisions(vec![yes(&[0], Scope::Session)]);
     let batch = vec![scene.asks("npx one", &[0]), scene.asks("two", &[1, 0])];
     // The one left unticked does not start; the others do. A for `two` was a row of its own.
-    let answers = scene.decide_together(batch, Vec::new);
+    let answers = scene.decide_together(batch, |_| Vec::new());
     let released = answers.iter().flatten().filter(|a| *a == "value of A");
     assert_eq!(released.count(), 1, "{answers:?}");
     let questions = scene.questions();
@@ -201,13 +201,19 @@ fn what_is_asked_while_the_password_is_typed_shares_the_window() {
         scene
             .passwords(&vec![Some(PASSWORD); passwords])
             .decisions(vec![yes(&[0, 1], Scope::Session)]);
-        let answers = scene.decide_together(vec![scene.asks("server", &[0])], || {
+        let answers = scene.decide_together(vec![scene.asks("server", &[0])], |just_opened| {
+            assert!(just_opened);
             assert_eq!(scene.asked_passwords().len(), 1, "it is typed already");
             vec![scene.asks("agent", &[late])]
         });
         assert_eq!(answers, [["value of A"], [value]]);
         assert_eq!(scene.questions().len(), 1);
         assert_eq!(scene.asked_passwords().len(), passwords);
+
+        scene.decide_together(vec![scene.asks("server", &[0])], |just_opened| {
+            assert!(!just_opened, "nobody waited for a password now");
+            Vec::new()
+        });
     }
 }
 
@@ -219,7 +225,10 @@ fn a_password_not_given_answers_what_was_asked_meanwhile_too() {
     );
     scene.passwords(&[None]);
     let late = scene.asks("agent", &[1]);
-    let answers = scene.decide_together(vec![scene.asks("server", &[0])], || vec![late.clone()]);
+    let answers = scene.decide_together(vec![scene.asks("server", &[0])], |just_opened| {
+        assert!(!just_opened);
+        vec![late.clone()]
+    });
     assert_eq!(answers, [["denied"], ["denied"]]);
     assert_eq!(scene.asked_passwords().len(), 1);
 }
@@ -256,7 +265,7 @@ fn an_answer_to_a_window_older_than_a_lock_is_void() {
     let _ = broker.prompter.0.set(std::sync::Arc::downgrade(&broker));
     let request = scene.asks("server", &[0]);
     assert_eq!(
-        words(&broker.decide(vec![request], Vec::new)[0]),
+        words(&broker.decide(vec![request], |_| Vec::new())[0]),
         ["denied"]
     );
     assert_eq!(broker.status().active, []);
@@ -460,7 +469,7 @@ fn an_expired_secret_is_not_released() {
     scene.passwords(&[Some(PASSWORD)]);
     let answers = scene
         .broker
-        .decide(vec![scene.asks("server", &[0])], Vec::new);
+        .decide(vec![scene.asks("server", &[0])], |_| Vec::new());
     let Answer::Failed(why) = &answers[0][0] else {
         panic!("{answers:?}");
     };

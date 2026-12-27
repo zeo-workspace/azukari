@@ -120,18 +120,27 @@ impl<P: Prompter> Broker<P> {
 
     /// Decides for requests of one session and folder together: at most one password, one
     /// window. Typing the password takes a while, and a project that opens goes on asking:
-    /// `late` gives what arrived meanwhile, and its answers come last.
+    /// `late` gives what arrived meanwhile, and its answers come last. It is told whether the safe
+    /// was closed until now: then others waited for the password too, and only now go on.
     pub fn decide(
         &self,
         mut batch: Vec<Request>,
-        late: impl FnOnce() -> Vec<Request>,
+        late: impl FnOnce(bool) -> Vec<Request>,
     ) -> Vec<Vec<Answer>> {
-        let _asking = self.ask_alone();
+        // Before the turn: whoever has it may be the one that opens the safe.
+        let was_closed = !self.state().vault.is_open();
+        let mut turn = Some(self.ask_alone());
         let Some(session) = batch.first().map(|request| request.peer.session) else {
             return Vec::new();
         };
         let mut opened = self.ensure_open(session, &wanted(&batch));
-        let late = late();
+        let just_opened = was_closed && opened == Ok(true);
+        if just_opened {
+            // Who waits for it only to list goes on now, and may ask for what it finds.
+            turn = None;
+        }
+        let late = late(just_opened);
+        let _turn = turn.unwrap_or_else(|| self.ask_alone());
         if !late.is_empty() {
             batch.extend(late);
             if opened == Ok(true) {

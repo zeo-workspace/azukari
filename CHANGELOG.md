@@ -38,8 +38,9 @@ project.
 - **`azukari attach`**: an application can show the questions of the commands it starts in its own
   interface. The operator allows it with the password, which the application never sees and which
   is asked for with the first question, not before. What the project asks for while the password is
-  typed comes in the same question. What azukari says comes in
-  English and as data, so the application can word it in its operator's language.
+  typed, and in the half second after it, comes in the same question: an application that has to list
+  the secrets first waits for that password too. What azukari says comes in English and as data, so
+  the application can word it in its operator's language.
 - **`--optional NAME`, a key the command can start without.** It is `--env NAME`, and when you release
   another key and not this one, the command starts without the variable. Before, one box left empty
   stopped the whole command. The question says on that row whether the command starts without it.
