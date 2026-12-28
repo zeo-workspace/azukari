@@ -71,7 +71,7 @@ fn change() -> Change {
 
 #[test]
 fn a_row_says_what_the_command_line_does_not() {
-    let row = row(&item(), Language::English);
+    let row = row(&item(), 1, Language::English);
     assert_eq!(row["name"], "DNS of example.com");
     assert_eq!(
         row["about"],
@@ -87,15 +87,18 @@ fn a_row_says_what_the_command_line_does_not() {
     let mut unnamed = item();
     unnamed.title.clone_from(&unnamed.variable);
     assert_eq!(
-        super::row(&unnamed, Language::English)["about"],
+        super::row(&unnamed, 1, Language::English)["about"],
         "cloudflare · example.com · site"
     );
 }
 
 #[test]
 fn a_row_says_which_folders_it_is_for_unless_it_is_for_all() {
-    let question = about_two_folders();
+    let mut question = about_two_folders();
+    question.items[0].policy = Policy::Project;
     let rows = rows(&question, Language::English);
+    let note = "Remembered for each ticked folder and this command";
+    assert_eq!(rows[0]["note"], note);
     assert_eq!(rows[0]["only"], "Only in /a");
     assert_eq!(rows[1]["only"], "");
     let folders = folders(&question);
@@ -110,7 +113,7 @@ fn a_row_says_what_leaving_it_out_means() {
     let without = |starts| {
         let mut item = item();
         item.starts_without = Some(starts);
-        row(&item, Language::English)["without"].clone()
+        row(&item, 1, Language::English)["without"].clone()
     };
     assert_eq!(without(true), "Starts without it, if it gets another one");
     assert_eq!(without(false), "Does not start without it");
@@ -118,7 +121,7 @@ fn a_row_says_what_leaving_it_out_means() {
 
 #[test]
 fn a_jails_row_says_first_what_runs_inside() {
-    let row = |item: &Item| super::row(item, Language::English);
+    let row = |item: &Item| super::row(item, 1, Language::English);
     assert_eq!(row(&item())["options"], "");
     let mut jailed = item();
     jailed.jailed = Some(Jailed {

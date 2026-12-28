@@ -13,6 +13,7 @@ use crate::safe::index::{Index, Listed};
 use crate::safe::ring::{Place, Ring};
 use crate::secret::{Details, Home};
 use crate::store::SecretValue;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -341,10 +342,27 @@ impl Vault {
             .is_some_and(|compartment| compartment.rules().contains(rule))
     }
 
-    pub fn remember(&mut self, rule: Rule) -> Result<(), SafeError> {
-        let place = self.home_of(&rule.secret)?;
-        self.compartment_mut(&place)?.remember(&[rule])?;
-        self.sync(&place)
+    /// Returns those that were kept. Each compartment is written once, however many they
+    /// are: one yes can be for tens of commands, and all of them wait for this.
+    pub fn remember(&mut self, rules: Vec<Rule>) -> Vec<Rule> {
+        let mut places: BTreeMap<Id, Vec<Rule>> = BTreeMap::new();
+        for rule in rules {
+            if let Ok(place) = self.home_of(&rule.secret) {
+                places.entry(place).or_default().push(rule);
+            }
+        }
+        let mut kept = Vec::new();
+        for (place, rules) in places {
+            if self.remember_in(&place, &rules).is_ok() {
+                kept.extend(rules);
+            }
+        }
+        kept
+    }
+
+    fn remember_in(&mut self, place: &Id, rules: &[Rule]) -> Result<(), SafeError> {
+        self.compartment_mut(place)?.remember(rules)?;
+        self.sync(place)
     }
 
     fn sync(&mut self, place: &Id) -> Result<(), SafeError> {

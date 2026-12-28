@@ -106,14 +106,14 @@ fn folders(question: &Question) -> Vec<Value> {
 fn rows(question: &Question, language: Language) -> Vec<Value> {
     let rows = question.items.iter().enumerate();
     rows.map(|(at, item)| {
-        let mut row = row(item, language);
+        let mut row = row(item, question.folders.len(), language);
         row["only"] = json!(visible(&words::only_in(question, at, language)));
         row
     })
     .collect()
 }
 
-fn row(item: &Item, language: Language) -> Value {
+fn row(item: &Item, folders: usize, language: Language) -> Value {
     let about: Vec<String> = [&item.variable, &item.about, &item.place]
         .into_iter()
         .filter(|text| !text.is_empty() && **text != item.title)
@@ -136,7 +136,7 @@ fn row(item: &Item, language: Language) -> Value {
         "jail": jailed.map_or_else(String::new, |jailed| visible(&words::jail(jailed, language))),
         "count": jailed.map_or_else(String::new, |jailed| words::options(jailed, language)),
         "options": options.join("\n"),
-        "note": words::note(item.policy, language),
+        "note": words::note(item.policy, folders, language),
         "without": words::without(item, language),
         "warning": visible(&warnings.join(". ")),
     })

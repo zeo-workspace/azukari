@@ -82,7 +82,8 @@ fn no_sentence_is_the_same_in_both_languages() {
     }
     both(&|language| asked_by("zeo", language));
     for policy in [Policy::Project, Policy::Each, Policy::EachPassword] {
-        both(&|language| note(policy, language).to_owned());
+        both(&|language| note(policy, 1, language).to_owned());
+        both(&|language| note(policy, 2, language).to_owned());
     }
     for (hosts, options) in [(vec![], 1), (vec!["a.example".to_owned()], 2)] {
         let jailed = Jailed {

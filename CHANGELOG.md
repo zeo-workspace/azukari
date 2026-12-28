@@ -22,6 +22,8 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 - Requests are gathered until none came for half a second, up to four seconds, so projects that
   start one after the other share the question. One project alone waits for one second, as before.
+- A yes for many commands whose secrets are asked for *once per project* is written to the safe
+  once, not once for each. The commands wait for that, so they start sooner.
 
 ## [0.4.0] — 2026-12-26
 

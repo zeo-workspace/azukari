@@ -286,6 +286,17 @@ impl<P: Prompter> Broker<P> {
         let mut state = self.state();
         let now = self.tidy(&mut state);
         let void = state.closings != closings;
+        let for_good = match outcome {
+            Ok(released) if !void && matches!(released.scope, Scope::Session) => released
+                .asked
+                .iter()
+                .filter_map(|&at| asked.get(at))
+                .filter(|one| matches!(one.policy, Policy::Project))
+                .map(|one| rule(&one.peer, &one.id))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let remembered = state.vault.remember(for_good);
         for (index, one) in asked.iter().enumerate() {
             let answer = match outcome {
                 Err(detail) => Answer::Failed(detail.clone()),
@@ -300,7 +311,7 @@ impl<P: Prompter> Broker<P> {
                         // Not remembering is a nuisance, not a reason to withhold what was
                         // approved: it lasts the session then.
                         (Policy::Project, Some(SESSION))
-                            if state.vault.remember(rule(&one.peer, &one.id)).is_ok() =>
+                            if remembered.contains(&rule(&one.peer, &one.id)) =>
                         {
                             None
                         }
@@ -443,3 +454,7 @@ fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 #[path = "broker_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "broker_folders_tests.rs"]
+mod folders_tests;

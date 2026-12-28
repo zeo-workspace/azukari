@@ -382,7 +382,8 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
             texts.extend(options.map(|option| (format!("  {option}"), Style::Dim)));
         }
         texts.push((words::only_in(question, index, English), Style::Dim));
-        texts.push((words::note(item.policy, English).to_owned(), Style::Dim));
+        let note = words::note(item.policy, question.folders.len(), English);
+        texts.push((note.to_owned(), Style::Dim));
         if !asked.ticks[index] {
             texts.push((words::without(item, English).to_owned(), Style::Plain));
         }

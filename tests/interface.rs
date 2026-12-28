@@ -299,12 +299,16 @@ fn only_an_application_that_can_gets_one_question_about_two_folders() {
         let heard: serde_json::Value = serde_json::from_str(&text).unwrap();
         let questions = heard["questions"].as_array().unwrap();
         assert_eq!(questions.len(), asked, "{heard}");
-        let folder = |at: usize| questions[at]["folder"].as_str().unwrap().to_owned();
-        assert!(folder(0).ends_with("/one"), "{heard}");
+        let folder = |one: &serde_json::Value| one["folder"].as_str().unwrap().to_owned();
         if option.is_none() {
-            assert!(folder(1).ends_with("/two"), "{heard}");
+            // Both started at once, so either can be the first.
+            let mut of_each: Vec<String> = questions.iter().map(folder).collect();
+            of_each.sort();
+            assert!(of_each[0].ends_with("/one"), "{heard}");
+            assert!(of_each[1].ends_with("/two"), "{heard}");
             assert_eq!(questions[0].get("folders"), None);
         } else {
+            assert!(folder(&questions[0]).ends_with("/one"), "{heard}");
             let folders = questions[0]["folders"].as_array().unwrap();
             assert_eq!((folders.len(), &folders[1]["items"]), (2, &json!([0])));
         }

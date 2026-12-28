@@ -70,9 +70,13 @@ pub fn asked_by(program: &str, language: Language) -> String {
 }
 
 /// What will be remembered of the answer, when it is not simply the session.
-pub fn note(policy: Policy, language: Language) -> &'static str {
+pub fn note(policy: Policy, folders: usize, language: Language) -> &'static str {
     match policy {
         Policy::Session => "",
+        Policy::Project if folders > 1 => language.pick(
+            "Remembered for each ticked folder and this command",
+            "Lembrado para cada pasta marcada e este comando",
+        ),
         Policy::Project => language.pick(
             "Remembered for this folder and command",
             "Lembrado para esta pasta e este comando",
