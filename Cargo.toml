@@ -1,6 +1,6 @@
 [package]
 name = "azukari"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 # The desktop and the lab image run 1.100.
 rust-version = "1.95"
