@@ -42,6 +42,27 @@ fn the_password_window_says_what_it_is_for() {
     assert!(attach.contains("zeo\\u{202e} itself asks"), "{attach}");
 }
 
+/// Nine folders in one line made a window as wide as the screen, with the last ones cut.
+#[test]
+fn many_folders_and_names_take_a_line_each_or_fill_it() {
+    let shown = password(
+        &PasswordFor::Open {
+            wrong: None,
+            folders: ["/work/a", "/work/b", "/work/c"].map(Into::into).to_vec(),
+            names: (0..12).map(|at| format!("SECRET_KEY_{at}")).collect(),
+            new_projects: Vec::new(),
+            attaches: None,
+        },
+        English,
+    )
+    .text;
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 7, "{shown}");
+    assert!(lines.iter().all(|line| line.len() < 85), "{shown}");
+    assert!(lines[2].starts_with("    SECRET_KEY_"), "{shown}");
+    assert_eq!(lines[4..], ["In: /work/a,", "    /work/b,", "    /work/c"]);
+}
+
 /// A sentence that was left in English is easy to miss: nothing else fails for it.
 #[test]
 fn no_sentence_is_the_same_in_both_languages() {

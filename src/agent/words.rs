@@ -245,6 +245,27 @@ pub struct Password {
     pub repeat: bool,
 }
 
+/// How many characters fit in a line of the password window. It breaks none by itself: with
+/// nine folders in one line it was as wide as the screen, and cut them.
+const ACROSS: usize = 80;
+
+/// `label: one, two`, going on in the next line where the next one would pass `across`.
+fn listed(label: &str, parts: impl Iterator<Item = String>, across: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = format!("{label}: ");
+    for (at, part) in parts.enumerate() {
+        if at > 0 && line.chars().count() + part.chars().count() < across {
+            line.push_str(", ");
+        } else if at > 0 {
+            lines.push(format!("{line},"));
+            line = String::from("    ");
+        }
+        line.push_str(&part);
+    }
+    lines.push(line);
+    lines
+}
+
 pub fn password(what: &PasswordFor, language: Language) -> Password {
     let pick = |english, portuguese| language.pick(english, portuguese);
     let (title, text) = match what {
@@ -267,8 +288,8 @@ pub fn password(what: &PasswordFor, language: Language) -> Password {
         } => {
             let mut lines = vec![first_line(*wrong, language)];
             if !names.is_empty() {
-                let names = visible(&names.join(", "));
-                lines.push(format!("{}: {names}", pick("For", "Para")));
+                let names = names.iter().map(|name| visible(name));
+                lines.extend(listed(pick("For", "Para"), names, ACROSS));
             }
             for folder in new_projects {
                 let folder = visible(&folder.display().to_string());
@@ -279,11 +300,11 @@ pub fn password(what: &PasswordFor, language: Language) -> Password {
                 lines.push(format!("{to}: {folder}"));
             }
             if new_projects.is_empty() && !folders.is_empty() {
-                let folders: Vec<String> = folders
+                let folders = folders
                     .iter()
-                    .map(|folder| visible(&folder.display().to_string()))
-                    .collect();
-                lines.push(format!("{}: {}", pick("In", "Em"), folders.join(", ")));
+                    .map(|folder| visible(&folder.display().to_string()));
+                // A line for each: paths side by side are hard to tell apart.
+                lines.extend(listed(pick("In", "Em"), folders, 0));
             }
             if let Some(program) = attaches {
                 lines.push(attached(program, language));

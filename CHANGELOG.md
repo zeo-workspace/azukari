@@ -25,6 +25,11 @@ recorded under `## [Unreleased]` until a version is tagged.
 - A yes for many commands whose secrets are asked for *once per project* is written to the safe
   once, not once for each. The commands wait for that, so they start sooner.
 
+### Fixed
+
+- The password window took one line for all the folders and names it is about. With several projects
+  it was as wide as the screen and cut the last ones; each folder now has a line of its own.
+
 ## [0.4.0] — 2026-12-26
 
 azukari now stands alone: no keyring, no desktop needed, and a safe for each project.
