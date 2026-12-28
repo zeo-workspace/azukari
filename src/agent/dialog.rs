@@ -33,6 +33,7 @@ pub enum Toolkit {
 #[derive(Deserialize)]
 struct Released {
     release: Vec<usize>,
+    folders: Vec<usize>,
     lasts: String,
 }
 
@@ -47,12 +48,12 @@ pub fn ask_approval(
     question: &Question,
 ) -> Result<Option<Decision>, String> {
     let language = Language::of_the_desktop();
-    let row = |item| row(item, language);
     let request = json!({
-        "heading": words::asks(&visible(&question.program), question.items.len(), language),
+        "heading": words::asks(&visible(&question.program), question, language),
         "folder": visible(&question.folder),
+        "folders": folders(question),
         "can_last": question.can_last(),
-        "items": question.items.iter().map(row).collect::<Vec<_>>(),
+        "items": rows(question, language),
         "words": words::fixed(language),
     });
     let text = match toolkit {
@@ -65,6 +66,7 @@ pub fn ask_approval(
     let answer: Released = understood(&answer)?;
     Ok((!answer.release.is_empty()).then(|| Decision {
         released: answer.release,
+        folders: (!question.folders.is_empty()).then_some(answer.folders),
         scope: Scope::of(&answer.lasts),
     }))
 }
@@ -92,6 +94,23 @@ pub fn ask_change(toolkit: Toolkit, program: &Path, change: &Change) -> Result<b
 
 fn understood<'a, T: Deserialize<'a>>(answer: &'a str) -> Result<T, String> {
     serde_json::from_str(answer).map_err(|_| "the window answered nonsense".to_owned())
+}
+
+fn folders(question: &Question) -> Vec<Value> {
+    let folders = question.folders.iter();
+    folders
+        .map(|one| json!({"name": visible(&one.folder), "items": one.items}))
+        .collect()
+}
+
+fn rows(question: &Question, language: Language) -> Vec<Value> {
+    let rows = question.items.iter().enumerate();
+    rows.map(|(at, item)| {
+        let mut row = row(item, language);
+        row["only"] = json!(visible(&words::only_in(question, at, language)));
+        row
+    })
+    .collect()
 }
 
 fn row(item: &Item, language: Language) -> Value {

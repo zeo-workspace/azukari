@@ -140,7 +140,7 @@ impl<P: Prompter> Broker<P> {
         for tried in 1..=PASSWORD_TRIES {
             let what = PasswordFor::Open {
                 wrong,
-                folder: wanted.folder.clone(),
+                folders: wanted.folders.clone(),
                 names: names.clone(),
                 new_projects: new_projects.clone(),
                 attaches: attaches.clone(),
@@ -180,7 +180,7 @@ impl<P: Prompter> Broker<P> {
 /// The project `peer` is in, and the shared secrets.
 pub(super) fn around(peer: &Peer) -> Wanted {
     Wanted {
-        folder: Some(peer.purpose.folder.clone()),
+        folders: vec![peer.purpose.folder.clone()],
         ..Wanted::default()
     }
 }

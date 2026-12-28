@@ -248,3 +248,67 @@ fn an_application_answers_for_what_it_starts() {
         "one to add the key, one now: {asked}"
     );
 }
+
+/// An application with two projects, each of which starts the same command.
+const TWO_PROJECTS: &str = r#"
+import json, os, pty, signal, subprocess, sys
+signal.alarm(30)
+binary, result, folders = sys.argv[1], sys.argv[2], sys.argv[3:]
+pid, fd = pty.fork()
+if pid:
+    try:
+        while os.read(fd, 4096): pass
+    except OSError: pass
+    sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+P = subprocess.PIPE
+seat = subprocess.Popen([binary, "attach"] + folders, stdin=P, stdout=P, text=True)
+seat.stdout.readline()
+def start(folder):
+    os.makedirs(folder, exist_ok=True)
+    line = [binary, "--env", "SHARED", "--", "sh", "-c", "echo $SHARED"]
+    return subprocess.Popen(line, stdout=P, stderr=P, text=True, cwd=folder)
+running = [start("one"), start("two")]
+questions = []
+while any(one.poll() is None for one in running) and len(questions) < 2:
+    ask = json.loads(seat.stdout.readline())["ask"]
+    questions.append(ask["question"]["release"])
+    yes = {"items": [0], "lasts": "session"}
+    if "folders" in questions[-1]: yes["folders"] = [1]
+    line = {"answer": {"n": ask["n"], "answer": {"release": yes}}}
+    seat.stdin.write(json.dumps(line) + "\n"); seat.stdin.flush()
+    if "folders" in questions[-1]: break
+said = [one.communicate()[0].strip() for one in running]
+json.dump({"questions": questions, "said": said}, open(result, "w"))
+"#;
+
+/// Zeo 0.68.0 does not say that it can show several folders: it gets a question for each, as
+/// before.
+#[test]
+fn only_an_application_that_can_gets_one_question_about_two_folders() {
+    const SHARED: &str = "fixture-shared-value-0006";
+    for (option, asked, first) in [(None, 2, SHARED), (Some("--folders"), 1, "")] {
+        // The first question brings the password that lets the application ask.
+        let home = TestHome::with_key(&format!("two-projects-{asked}"), &[TYPED]);
+        let shared = home.add(&["--shared", "SHARED"], SHARED);
+        let result = home.dir.join("result");
+        let mut command = python(&home, TWO_PROJECTS);
+        command.arg(&result).args(option).env("SHARED", &shared);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}{}", said(&out), complained(&out));
+        let text = std::fs::read_to_string(&result).unwrap();
+        let heard: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let questions = heard["questions"].as_array().unwrap();
+        assert_eq!(questions.len(), asked, "{heard}");
+        let folder = |at: usize| questions[at]["folder"].as_str().unwrap().to_owned();
+        assert!(folder(0).ends_with("/one"), "{heard}");
+        if option.is_none() {
+            assert!(folder(1).ends_with("/two"), "{heard}");
+            assert_eq!(questions[0].get("folders"), None);
+        } else {
+            let folders = questions[0]["folders"].as_array().unwrap();
+            assert_eq!((folders.len(), &folders[1]["items"]), (2, &json!([0])));
+        }
+        assert_eq!(heard["said"], json!([first, SHARED]), "{heard}");
+        assert_eq!(home.windows(), 0);
+    }
+}

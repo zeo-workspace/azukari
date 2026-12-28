@@ -32,7 +32,14 @@ fn the_command_is_what_azukari_would_start() {
     for (line, kind) in [
         (os(&["azukari", "tui"]), SeatKind::Interface),
         (os(&["azukari", "tui", "--answer-all"]), SeatKind::Interface),
-        (os(&["azukari", "attach"]), SeatKind::Application),
+        (
+            os(&["azukari", "attach"]),
+            SeatKind::Application { folders: false },
+        ),
+        (
+            os(&["azukari", "attach", "--folders"]),
+            SeatKind::Application { folders: true },
+        ),
     ] {
         let staying = Role {
             stays: Some(kind),

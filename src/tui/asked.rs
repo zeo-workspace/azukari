@@ -22,8 +22,10 @@ pub struct Asked {
     pub question: Asking,
     until: Instant,
     calm: Instant,
-    /// For a release: which items, and the one the cursor is on.
+    /// For a release: which items, and to which folders when they are several.
     pub ticks: Vec<bool>,
+    pub folders: Vec<bool>,
+    /// Where the cursor is: on a folder, or after them on an item.
     pub at: usize,
     /// A position in `LASTS`.
     pub lasts: usize,
@@ -38,14 +40,17 @@ pub struct Asked {
 
 impl Asked {
     pub fn new(n: u64, seconds: u64, question: Asking, now: Instant) -> Self {
-        let ticks = match &question {
+        let (ticks, folders) = match &question {
             // What has a warning starts unticked.
-            Asking::Release(question) => question
-                .items
-                .iter()
-                .map(|item| item.warnings.is_empty())
-                .collect(),
-            _ => Vec::new(),
+            Asking::Release(question) => (
+                question
+                    .items
+                    .iter()
+                    .map(|item| item.warnings.is_empty())
+                    .collect(),
+                vec![true; question.folders.len()],
+            ),
+            _ => Default::default(),
         };
         Self {
             n,
@@ -53,6 +58,7 @@ impl Asked {
             until: now + Duration::from_secs(seconds),
             calm: now + CALM,
             ticks,
+            folders,
             at: 0,
             lasts: 0,
             options: false,
@@ -96,32 +102,39 @@ impl Asked {
     }
 
     fn on_release_key(&mut self, key: &Key) -> Option<SeatAnswer> {
-        let last = self.ticks.len().saturating_sub(1);
+        let last = (self.folders.len() + self.ticks.len()).saturating_sub(1);
         match key {
             Key::Up => self.at = self.at.saturating_sub(1),
             Key::Down | Key::Tab => self.at = (self.at + 1).min(last),
             Key::Char(' ') => {
-                if let Some(tick) = self.ticks.get_mut(self.at) {
+                let mut ticks = self.folders.iter_mut().chain(&mut self.ticks);
+                if let Some(tick) = ticks.nth(self.at) {
                     *tick = !*tick;
                 }
             }
             Key::Right => self.lasts = (self.lasts + 1) % LASTS.len(),
             Key::Left => self.lasts = (self.lasts + LASTS.len() - 1) % LASTS.len(),
             Key::Char('o') => self.options = !self.options,
-            Key::Char('r') if self.ticks.contains(&true) => {
-                return Some(self.release(|tick| tick));
-            }
+            Key::Char('r') if self.chosen() > 0 => return Some(self.release(|tick| tick)),
             Key::Char('d') | Key::Escape => return Some(self.release(|_| false)),
             _ => {}
         }
         None
     }
 
+    /// How many secrets a yes would release: ticked, and for a folder that is.
+    pub fn chosen(&self) -> usize {
+        let Asking::Release(question) = &self.question else {
+            return 0;
+        };
+        question.chosen(&self.ticks, &self.folders)
+    }
+
     fn release(&self, wanted: impl Fn(bool) -> bool) -> SeatAnswer {
+        let ticked = |ticks: &[bool]| (0..ticks.len()).filter(|&at| wanted(ticks[at])).collect();
         SeatAnswer::Release {
-            items: (0..self.ticks.len())
-                .filter(|&at| wanted(self.ticks[at]))
-                .collect(),
+            items: ticked(&self.ticks),
+            folders: (!self.folders.is_empty()).then(|| ticked(&self.folders)),
             lasts: LASTS[self.lasts].0,
         }
     }

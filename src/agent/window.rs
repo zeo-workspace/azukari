@@ -148,11 +148,47 @@ impl Jailed {
 pub struct Question {
     pub session: Process,
     pub program: String,
+    /// Where the commands run; the first one, when they are several.
     pub folder: String,
     pub items: Vec<Item>,
+    /// Every folder, when there is more than one: each has a tick of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<AskingFolder>,
+}
+
+/// One of the folders a question is about.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct AskingFolder {
+    pub folder: String,
+    /// The positions in `Question::items` of what is asked for in it.
+    pub items: Vec<usize>,
 }
 
 impl Question {
+    /// The folders that ask for an item, when they are not all of them.
+    pub fn only_in(&self, item: usize) -> Vec<&str> {
+        let mut asking: Vec<&str> = self
+            .folders
+            .iter()
+            .filter(|one| one.items.contains(&item))
+            .map(|one| one.folder.as_str())
+            .collect();
+        if asking.len() == self.folders.len() {
+            asking.clear();
+        }
+        asking
+    }
+
+    /// How many items these ticks release: an item ticked for no ticked folder is not one.
+    pub fn chosen(&self, items: &[bool], folders: &[bool]) -> usize {
+        let is_for_one = |item: usize| {
+            let mut asking = self.folders.iter().zip(folders);
+            self.folders.is_empty() || asking.any(|(one, on)| *on && one.items.contains(&item))
+        };
+        let ticked = items.iter().enumerate();
+        ticked.filter(|(at, on)| **on && is_for_one(*at)).count()
+    }
+
     /// Whether how long it lasts is a choice: what is asked about every time does not last.
     pub fn can_last(&self) -> bool {
         self.items
@@ -262,6 +298,8 @@ impl Scope {
 pub struct Decision {
     /// Positions in `Question::items`.
     pub released: Vec<usize>,
+    /// Positions in `Question::folders`. `None` when the question has none.
+    pub folders: Option<Vec<usize>>,
     pub scope: Scope,
 }
 
@@ -271,7 +309,7 @@ pub enum PasswordFor {
     Create,
     Open {
         wrong: Option<u8>,
-        folder: Option<PathBuf>,
+        folders: Vec<PathBuf>,
         /// What it is for, as far as that is known before the safe is open.
         names: Vec<String>,
         /// The projects that get a safe of their own.
@@ -305,6 +343,10 @@ pub trait Prompter: Send + Sync {
     fn approve(&self, question: &Question) -> Result<Option<Decision>, String>;
     fn confirm(&self, change: &Change) -> Result<bool, String>;
 
+    /// Whether whoever shows the questions of this session can show one about several folders.
+    fn joins_folders(&self, _: Process) -> bool {
+        true
+    }
     /// The application that waits to show the questions of this session, until the password
     /// lets it. `None`: nobody waits, or somebody shows them already.
     fn waiting(&self, _: Process) -> Option<String> {

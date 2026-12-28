@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::peer::Process;
 use crate::agent::warning::Why;
-use crate::agent::window::{Change, Item, Question};
+use crate::agent::window::{AskingFolder, Change, Item, Question};
 use crate::secret::Policy;
 use crate::test_util::id;
 
@@ -38,11 +38,16 @@ fn asked(question: Asking) -> (Asked, Instant) {
 }
 
 fn release(items: Vec<Item>) -> Asking {
+    release_in(items, Vec::new())
+}
+
+fn release_in(items: Vec<Item>, folders: Vec<AskingFolder>) -> Asking {
     Asking::Release(Question {
         session: SESSION,
         program: "zsh".to_owned(),
         folder: "/work".to_owned(),
         items,
+        folders,
     })
 }
 
@@ -60,7 +65,7 @@ fn change() -> Asking {
 
 fn items(answer: Option<SeatAnswer>) -> (Vec<usize>, Scope) {
     match answer {
-        Some(SeatAnswer::Release { items, lasts }) => (items, lasts),
+        Some(SeatAnswer::Release { items, lasts, .. }) => (items, lasts),
         other => panic!("{other:?}"),
     }
 }
@@ -94,6 +99,33 @@ fn only_what_is_ticked_is_released() {
     }
     let answer = asked.on_key(&Key::Char('r'), now);
     assert_eq!(items(answer), (vec![1, 2], Scope::Session));
+}
+
+#[test]
+fn the_folders_come_before_the_secrets_and_are_ticked_too() {
+    let folder = |folder: &str, items: &[usize]| AskingFolder {
+        folder: folder.to_owned(),
+        items: items.to_vec(),
+    };
+    let folders = vec![folder("/a", &[0]), folder("/b", &[0, 1])];
+    let question = release_in(vec![item("one", &[]), item("two", &[])], folders);
+    let (mut asked, now) = asked(question);
+    assert_eq!(asked.chosen(), 2);
+    // Without /b, nobody asks for the second secret.
+    asked.on_key(&Key::Down, now);
+    asked.on_key(&Key::Char(' '), now);
+    assert_eq!(
+        (asked.chosen(), asked.folders.clone()),
+        (1, vec![true, false])
+    );
+    let answer = asked.on_key(&Key::Char('r'), now);
+    let Some(SeatAnswer::Release { items, folders, .. }) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!((items, folders), (vec![0, 1], Some(vec![0])));
+    asked.on_key(&Key::Up, now);
+    asked.on_key(&Key::Char(' '), now);
+    assert!(asked.on_key(&Key::Char('r'), now).is_none(), "for nobody");
 }
 
 #[test]

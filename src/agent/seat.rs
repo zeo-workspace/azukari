@@ -70,6 +70,10 @@ pub enum SeatAnswer {
     /// The positions of the items released. None of them is a no.
     Release {
         items: Vec<usize>,
+        /// Of a question about several folders, the positions of the ones released to. Without
+        /// them the answer to such a question is a no.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folders: Option<Vec<usize>>,
         lasts: Scope,
     },
     Change(bool),
@@ -80,7 +84,11 @@ pub enum SeatAnswer {
 impl std::fmt::Debug for SeatAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Release { items, lasts } => write!(f, "Release({items:?}, {lasts:?})"),
+            Self::Release {
+                items,
+                folders,
+                lasts,
+            } => write!(f, "Release({items:?}, {folders:?}, {lasts:?})"),
             Self::Change(yes) => write!(f, "Change({yes})"),
             Self::Password(text) => write!(f, "Password(given: {})", text.is_some()),
         }
@@ -227,7 +235,7 @@ impl<P> Seats<P> {
 impl Seat {
     /// An application the password was not given for yet.
     fn waits_for(&self, session: Process) -> bool {
-        self.kind == SeatKind::Application
+        matches!(self.kind, SeatKind::Application { .. })
             && self.session == session
             && *hold(&self.hears) == Hears::Nobody
     }
@@ -311,14 +319,23 @@ impl<P: Prompter> Prompter for Seats<P> {
     }
 
     fn approve(&self, question: &Question) -> Result<Option<Decision>, String> {
-        match self.try_seats(question.session, &Asking::Release(question.clone())) {
+        let session = question.session;
+        // Such an application can only have attached since the folders were joined.
+        let fits = question.folders.is_empty() || self.joins_folders(session);
+        let answer = fits
+            .then(|| self.try_seats(session, &Asking::Release(question.clone())))
+            .flatten();
+        match answer {
             None => self.windows.approve(question),
-            Some(Ok(SeatAnswer::Release { items, lasts })) => {
-                Ok((!items.is_empty()).then_some(Decision {
-                    released: items,
-                    scope: lasts,
-                }))
-            }
+            Some(Ok(SeatAnswer::Release {
+                items,
+                folders,
+                lasts,
+            })) => Ok((!items.is_empty()).then_some(Decision {
+                released: items,
+                folders,
+                scope: lasts,
+            })),
             Some(Err(_)) => Ok(None),
             Some(Ok(_)) => Err(OTHER.to_owned()),
         }
@@ -330,6 +347,23 @@ impl<P: Prompter> Prompter for Seats<P> {
             Some(Ok(SeatAnswer::Change(yes))) => Ok(yes),
             Some(Err(_)) => Ok(false),
             Some(Ok(_)) => Err(OTHER.to_owned()),
+        }
+    }
+
+    fn joins_folders(&self, session: Process) -> bool {
+        let seat = self.seat_for(session, false).or_else(|| {
+            // The first question lets it ask, and then goes to it.
+            let taken = hold(&self.taken);
+            taken
+                .iter()
+                .rev()
+                .find(|seat| seat.waits_for(session))
+                .cloned()
+        });
+        match seat.map(|seat| seat.kind) {
+            Some(SeatKind::Application { folders }) => folders,
+            Some(SeatKind::Interface) => true,
+            None => self.windows.joins_folders(session),
         }
     }
 

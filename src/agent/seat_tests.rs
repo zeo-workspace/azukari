@@ -1,6 +1,6 @@
 use super::super::test_broker::here;
 use super::*;
-use crate::agent::window::Item;
+use crate::agent::window::{AskingFolder, Item};
 use crate::secret::Policy;
 use crate::test_util::id;
 
@@ -139,11 +139,13 @@ fn question(session: Process) -> Question {
         program: "zsh".to_owned(),
         folder: "/work".to_owned(),
         items: vec![item],
+        folders: Vec::new(),
     }
 }
 
 const RELEASE: SeatAnswer = SeatAnswer::Release {
     items: Vec::new(),
+    folders: None,
     lasts: Scope::Session,
 };
 
@@ -154,11 +156,13 @@ fn an_interface_answers_for_its_own_session() {
             let asking = scope.spawn(|| seats.approve(&question(own())));
             let shown = client.answer(SeatAnswer::Release {
                 items: vec![0],
+                folders: None,
                 lasts: Scope::Hour,
             });
             assert_eq!(shown, Asking::Release(question(own())));
             let expected = Decision {
                 released: vec![0],
+                folders: None,
                 scope: Scope::Hour,
             };
             assert_eq!(asking.join().unwrap(), Ok(Some(expected)));
@@ -190,22 +194,66 @@ fn an_interface_that_answers_all_hears_every_session() {
     });
 }
 
+/// Zeo 0.68.0 shows the first folder and all the rows: it gets each folder's question alone, and
+/// one that was joined before it attached goes to a window.
+#[test]
+fn a_question_about_folders_goes_to_who_can_show_them() {
+    let folders = ["/a", "/b"].map(|folder| AskingFolder {
+        folder: folder.to_owned(),
+        items: vec![0],
+    });
+    let question = Question {
+        folders: folders.into(),
+        ..question(own())
+    };
+    seated(
+        SeatKind::Application { folders: false },
+        false,
+        |seats, _| {
+            assert!(!seats.joins_folders(own()));
+            assert!(seats.joins_folders(another()), "a window can");
+            assert_eq!(seats.approve(&question), Err(WINDOW.to_owned()));
+        },
+    );
+    seated(
+        SeatKind::Application { folders: true },
+        false,
+        |seats, client| {
+            assert!(seats.joins_folders(own()));
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(|| seats.approve(&question));
+                client.answer(SeatAnswer::Release {
+                    items: vec![0],
+                    folders: Some(vec![1]),
+                    lasts: Scope::Once,
+                });
+                let decision = asking.join().unwrap().unwrap().unwrap();
+                assert_eq!(decision.folders, Some(vec![1]));
+            });
+        },
+    );
+}
+
 #[test]
 fn an_application_never_gets_the_password() {
-    seated(SeatKind::Application, false, |seats, client| {
-        let window = Err(WINDOW.to_owned());
-        assert_eq!(seats.password(own(), &PasswordFor::Create), window);
-        assert_eq!(
-            seats.confirm(&change(another())),
-            Err(WINDOW.to_owned()),
-            "nor another session's questions"
-        );
-        std::thread::scope(|scope| {
-            let asking = scope.spawn(|| seats.confirm(&change(own())));
-            client.answer(SeatAnswer::Change(true));
-            assert_eq!(asking.join().unwrap(), Ok(true));
-        });
-    });
+    seated(
+        SeatKind::Application { folders: true },
+        false,
+        |seats, client| {
+            let window = Err(WINDOW.to_owned());
+            assert_eq!(seats.password(own(), &PasswordFor::Create), window);
+            assert_eq!(
+                seats.confirm(&change(another())),
+                Err(WINDOW.to_owned()),
+                "nor another session's questions"
+            );
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(|| seats.confirm(&change(own())));
+                client.answer(SeatAnswer::Change(true));
+                assert_eq!(asking.join().unwrap(), Ok(true));
+            });
+        },
+    );
 }
 
 #[test]
@@ -214,7 +262,7 @@ fn an_application_said_no_to_is_told_by_the_end() {
     let (agent, stream) = UnixStream::pair().unwrap();
     std::thread::scope(|scope| {
         let seats = &seats;
-        let kind = SeatKind::Application;
+        let kind = SeatKind::Application { folders: true };
         let peer = here("azukari attach");
         let ended = scope
             .spawn(move || seats.sit(Lines::new(&agent), &peer, kind, |_, _| Reply::Done(false)));
@@ -234,12 +282,16 @@ fn an_application_said_no_to_is_told_by_the_end() {
 
 #[test]
 fn an_application_that_calls_loses_its_seat() {
-    seated(SeatKind::Application, false, |seats, client| {
-        let call = Call::List { if_open: false };
-        client.say(&FromSeat::Call { n: 1, call });
-        assert!(client.0.receive().is_err());
-        assert_eq!(seats.confirm(&change(own())), Err(WINDOW.to_owned()));
-    });
+    seated(
+        SeatKind::Application { folders: true },
+        false,
+        |seats, client| {
+            let call = Call::List { if_open: false };
+            client.say(&FromSeat::Call { n: 1, call });
+            assert!(client.0.receive().is_err());
+            assert_eq!(seats.confirm(&change(own())), Err(WINDOW.to_owned()));
+        },
+    );
 }
 
 #[test]

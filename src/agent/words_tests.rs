@@ -1,3 +1,5 @@
+use super::super::peer::Process;
+use super::super::window::AskingFolder;
 use super::*;
 use crate::secret::Difference;
 
@@ -7,7 +9,7 @@ fn the_password_window_says_what_it_is_for() {
     let text = |what: &PasswordFor| password(what, English).text;
     let shown = text(&PasswordFor::Open {
         wrong: None,
-        folder: Some("/work/site".into()),
+        folders: vec!["/work/site".into()],
         names: vec!["Cloudflare DNS".into(), "Figma\u{1b}[0m".into()],
         new_projects: Vec::new(),
         attaches: None,
@@ -18,7 +20,7 @@ fn the_password_window_says_what_it_is_for() {
     );
     let shown = text(&PasswordFor::Open {
         wrong: Some(2),
-        folder: None,
+        folders: Vec::new(),
         names: Vec::new(),
         new_projects: Vec::new(),
         attaches: None,
@@ -31,7 +33,7 @@ fn the_password_window_says_what_it_is_for() {
     assert!(attach.starts_with("Wrong password. Tries left: 1.\n"));
     let open = text(&PasswordFor::Open {
         wrong: Some(1),
-        folder: None,
+        folders: Vec::new(),
         names: Vec::new(),
         new_projects: Vec::new(),
         attaches: Some("zeo\u{202e}".into()),
@@ -48,8 +50,35 @@ fn no_sentence_is_the_same_in_both_languages() {
     for key in fixed(English).as_object().unwrap().keys() {
         both(&|language| fixed(language)[key].as_str().unwrap().to_owned());
     }
-    for count in [1, 2] {
-        both(&|language| asks("zeo", count, language));
+    let item = || Item {
+        id: crate::test_util::id("k7m2q9x4"),
+        title: "KEY".into(),
+        variable: "KEY".into(),
+        about: String::new(),
+        place: String::new(),
+        shared: false,
+        command: "tool".into(),
+        jailed: None,
+        starts_without: None,
+        policy: Policy::Session,
+        warnings: Vec::new(),
+    };
+    let folder = |items: &[usize]| AskingFolder {
+        folder: "/work".into(),
+        items: items.to_vec(),
+    };
+    for (count, folders) in [(1, vec![]), (2, vec![folder(&[0]), folder(&[0, 1])])] {
+        let question = Question {
+            session: Process { pid: 1, started: 1 },
+            program: "zeo".into(),
+            folder: "/work".into(),
+            items: (0..count).map(|_| item()).collect(),
+            folders,
+        };
+        both(&|language| asks("zeo", &question, language));
+        if count == 2 {
+            both(&|language| only_in(&question, 1, language));
+        }
     }
     both(&|language| asked_by("zeo", language));
     for policy in [Policy::Project, Policy::Each, Policy::EachPassword] {
@@ -81,7 +110,7 @@ fn no_sentence_is_the_same_in_both_languages() {
     }
     let open = |wrong, attaches| PasswordFor::Open {
         wrong,
-        folder: None,
+        folders: Vec::new(),
         names: list(),
         new_projects: vec!["/work".into()],
         attaches,

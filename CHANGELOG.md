@@ -8,6 +8,21 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+### Added
+
+- **One question for several folders.** When an application with several projects open starts their
+  servers at the same time, azukari asks once: the folders and the secrets each have a tick, and a
+  secret is released where both are ticked. Before, every folder had a window of its own. An approval
+  is still for one folder and command, so what you say no to in one folder is not affected by a yes
+  in another. This is so in every window, in `azukari tui`, and in an application that starts
+  `azukari attach --folders`; one that does not say it can, such as Zeo 0.68, gets a question for
+  each folder as before.
+
+### Changed
+
+- Requests are gathered until none came for half a second, up to four seconds, so projects that
+  start one after the other share the question. One project alone waits for one second, as before.
+
 ## [0.4.0] — 2026-12-26
 
 azukari now stands alone: no keyring, no desktop needed, and a safe for each project.

@@ -69,8 +69,9 @@ pub struct Peer {
 pub enum SeatKind {
     /// `azukari tui`.
     Interface,
-    /// `azukari attach`, which speaks for the application that started it.
-    Application,
+    /// `azukari attach`, which speaks for the application that started it. `folders`: it can
+    /// show one question about several folders.
+    Application { folders: bool },
 }
 
 impl Peer {
@@ -265,7 +266,7 @@ fn role(line: &[OsString]) -> Role {
             stays: None,
         },
         Ok(Mode::Tui { .. }) => stays(SeatKind::Interface),
-        Ok(Mode::Attach) => stays(SeatKind::Application),
+        Ok(Mode::Attach { folders }) => stays(SeatKind::Application { folders }),
         _ => Role::default(),
     }
 }

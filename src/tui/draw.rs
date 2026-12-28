@@ -329,21 +329,36 @@ fn fill(frame: &mut Frame, form: &Form, columns: usize, rows: usize) {
 
 fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, now: Instant) {
     let (columns, rows) = size;
-    let title = match question.items.len() {
-        1 => format!("{} asks for a secret", question.program),
-        count => format!("{} asks for {count} secrets", question.program),
-    };
+    let title = words::asks(&question.program, question, English);
     heading(frame, &title, asked, columns, now);
-    frame.lines.pop();
-    for line in wrap(&escape(&question.folder), columns) {
-        frame.push(&line, Style::Dim);
-    }
-    frame.blank();
     let mut lines: Vec<Line> = Vec::new();
     let mut at = 0;
+    if question.folders.is_empty() {
+        frame.lines.pop();
+        for line in wrap(&escape(&question.folder), columns) {
+            frame.push(&line, Style::Dim);
+        }
+        frame.blank();
+    } else {
+        for (index, one) in question.folders.iter().enumerate() {
+            let mut style = Style::Plain;
+            if index == asked.at {
+                at = lines.len();
+                style = Style::Chosen;
+            }
+            let mark = ["[ ]", "[x]"][usize::from(asked.folders[index])];
+            // Whole, as the command: two projects may differ in the middle.
+            let folder = wrap(&escape(&one.folder), columns.saturating_sub(6));
+            for (row, line) in folder.iter().enumerate() {
+                let mark = if row == 0 { mark } else { "   " };
+                lines.push(Line::new(&format!("  {mark} {line}"), style));
+            }
+        }
+        lines.push(Line::default());
+    }
     for (index, item) in question.items.iter().enumerate() {
         let mark = if asked.ticks[index] { "[x]" } else { "[ ]" };
-        let style = if index == asked.at {
+        let style = if question.folders.len() + index == asked.at {
             at = lines.len();
             Style::Chosen
         } else {
@@ -366,6 +381,7 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
             let options = jailed.options.iter().filter(|_| asked.options);
             texts.extend(options.map(|option| (format!("  {option}"), Style::Dim)));
         }
+        texts.push((words::only_in(question, index, English), Style::Dim));
         texts.push((words::note(item.policy, English).to_owned(), Style::Dim));
         if !asked.ticks[index] {
             texts.push((words::without(item, English).to_owned(), Style::Plain));
@@ -383,7 +399,7 @@ fn release(frame: &mut Frame, asked: &Asked, question: &Question, size: Size, no
         }
         lines.push(Line::default());
     }
-    let chosen = asked.ticks.iter().filter(|tick| **tick).count();
+    let chosen = asked.chosen();
     let mut below = Vec::new();
     let mut keys = "↑ ↓ move · space tick".to_owned();
     if question.can_last() {

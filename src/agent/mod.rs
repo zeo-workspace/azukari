@@ -20,6 +20,7 @@ pub mod screen;
 pub mod seat;
 pub mod server;
 mod show;
+mod table;
 #[cfg(test)]
 mod test_broker;
 mod unlock;

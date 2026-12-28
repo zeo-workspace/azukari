@@ -14,11 +14,15 @@ Kirigami.AbstractApplicationWindow {
     id: win
 
     readonly property var request: null // AZUKARI-REQUEST
-    readonly property int chosen: picked.filter(p => p).length
+    // One question may be about several folders, each with a tick.
+    readonly property bool several: request.folders.length > 0
+    // Ticked, and for a folder that is.
+    readonly property int chosen: picked.filter((p, i) => p && (!several || request.folders.some((one, at) => places[at] && one.items.includes(i)))).length
     property int left: request.seconds
     property bool armed: false
     // What has a warning starts unticked.
     property var picked: request.items.map(item => item.warning === "")
+    property var places: request.folders.map(() => true)
     property bool answered: false
 
     title: "azukari"
@@ -36,8 +40,8 @@ Kirigami.AbstractApplicationWindow {
         if (answered)
             return;
         answered = true;
-        const release = yes ? picked.map((p, i) => p ? i : -1).filter(i => i >= 0) : [];
-        console.log(request.nonce + JSON.stringify({ release: release, lasts: lasts.choice }));
+        const ticked = ticks => yes ? ticks.map((p, i) => p ? i : -1).filter(i => i >= 0) : [];
+        console.log(request.nonce + JSON.stringify({ release: ticked(picked), folders: ticked(places), lasts: lasts.choice }));
         Qt.exit(0);
     }
 
@@ -98,6 +102,7 @@ Kirigami.AbstractApplicationWindow {
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     opacity: 0.7
+                    visible: !win.several
                     text: win.request.folder
                 }
             }
@@ -116,6 +121,49 @@ Kirigami.AbstractApplicationWindow {
 
                 width: scroll.availableWidth
                 spacing: 0
+
+                Kirigami.Heading {
+                    Layout.margins: Kirigami.Units.smallSpacing
+                    visible: win.several
+                    level: 4
+                    text: win.request.words.folders
+                }
+
+                Repeater {
+                    model: win.request.folders
+
+                    QQC2.CheckDelegate {
+                        id: place
+
+                        required property var modelData
+                        required property int index
+
+                        Layout.fillWidth: true
+                        checked: win.places[index]
+                        Accessible.name: modelData.name
+                        onToggled: {
+                            const next = win.places.slice();
+                            next[index] = checked;
+                            win.places = next;
+                        }
+
+                        // Whole, as the command: two folders may differ in the middle.
+                        contentItem: QQC2.Label {
+                            rightPadding: place.indicator ? place.indicator.width + Kirigami.Units.largeSpacing : 0
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: place.modelData.name
+                        }
+                    }
+                }
+
+                Kirigami.Heading {
+                    Layout.margins: Kirigami.Units.smallSpacing
+                    Layout.topMargin: Kirigami.Units.largeSpacing
+                    visible: win.several
+                    level: 4
+                    text: win.request.words.secrets
+                }
 
                 Repeater {
                     model: win.request.items
@@ -199,6 +247,16 @@ Kirigami.AbstractApplicationWindow {
                                 font.family: "monospace"
                                 opacity: 0.75
                                 text: row.modelData.options
+                            }
+
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.rightMargin: parent.tick
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                opacity: 0.75
+                                text: row.modelData.only
                             }
 
                             QQC2.Label {

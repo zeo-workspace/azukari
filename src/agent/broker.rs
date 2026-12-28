@@ -4,9 +4,10 @@
 
 use super::grants::{Active, Grants, HOUR, Now, SESSION};
 use super::peer::{Peer, Process, is_alive};
+use super::table::Table;
 use super::vault::{Vault, Wanted};
 use super::weigh::{Weighed, rule, weigh};
-use super::window::{Decision, Item, Prompter, Question, Scope};
+use super::window::{Item, Prompter, Question, Scope};
 use crate::reference::{Id, Reference};
 use crate::safe::SafeError;
 use crate::secret::Policy;
@@ -22,6 +23,12 @@ struct Asked {
     policy: Policy,
     item: Item,
     places: Vec<(usize, usize)>,
+}
+
+/// What the operator released of what was asked, by position.
+struct Released {
+    asked: Vec<usize>,
+    scope: Scope,
 }
 
 /// The answer for one reference.
@@ -118,8 +125,7 @@ impl<P: Prompter> Broker<P> {
             .collect()
     }
 
-    /// Decides for requests of one session and folder together: at most one password, one
-    /// window. Typing the password takes a while, and a project that opens goes on asking:
+    /// Decides for requests of one session together: at most one password, one window. Typing the password takes a while, and a project that opens goes on asking:
     /// `late` gives what arrived meanwhile, and its answers come last. It is told whether the safe
     /// was closed until now: then others waited for the password too, and only now go on.
     pub fn decide(
@@ -224,45 +230,56 @@ impl<P: Prompter> Broker<P> {
     }
 
     /// The window, then the password for the items that want one.
-    fn ask(&self, asked: &[Asked]) -> Result<Decision, String> {
-        let nothing = Decision {
-            released: Vec::new(),
+    fn ask(&self, asked: &[Asked]) -> Result<Released, String> {
+        let nothing = Released {
+            asked: Vec::new(),
             scope: Scope::Once,
         };
         let Some(first) = asked.first() else {
             return Ok(nothing);
         };
-        let question = Question {
+        let table = Table::new(
+            asked
+                .iter()
+                .map(|one| (one.peer.purpose.folder.as_path(), &one.item)),
+        );
+        let mut question = Question {
             session: first.peer.session,
             program: first.peer.session_name.clone(),
-            folder: first.peer.purpose.folder.display().to_string(),
-            items: asked.iter().map(|one| one.item.clone()).collect(),
+            folder: table.folders[0].folder.clone(),
+            items: table.items.clone(),
+            folders: table.folders.clone(),
         };
-        let Some(mut decision) = self.prompter.approve(&question)? else {
+        if question.folders.len() == 1 {
+            question.folders.clear();
+        }
+        let Some(decision) = self.prompter.approve(&question)? else {
             return Ok(nothing);
         };
-        // The window is another program: take nothing from it that was not asked.
-        decision.released.retain(|&index| index < asked.len());
-        let strict: Vec<usize> = decision
-            .released
+        // The window is another program: nothing is taken from it that was not asked.
+        let mut released = table.released(&decision);
+        let is_strict = |at: usize| asked[at].policy == Policy::EachPassword;
+        let mut names: Vec<String> = released
             .iter()
-            .copied()
-            .filter(|&index| asked[index].policy == Policy::EachPassword)
+            .filter(|&&at| is_strict(at))
+            .map(|&at| asked[at].item.title.clone())
             .collect();
-        if !strict.is_empty() {
-            let names = strict.iter().map(|&at| asked[at].item.title.clone());
-            if !self.confirm_with_password(first.peer.session, names.collect())? {
-                decision.released.retain(|index| !strict.contains(index));
-            }
+        // Once each, however many folders it is for: `asked` is in the order of the names.
+        names.dedup();
+        if !names.is_empty() && !self.confirm_with_password(first.peer.session, names)? {
+            released.retain(|&at| !is_strict(at));
         }
-        Ok(decision)
+        Ok(Released {
+            asked: released,
+            scope: decision.scope,
+        })
     }
 
     /// Turns the operator's answer into grants, rules and values.
     fn settle(
         &self,
         asked: &[Asked],
-        outcome: &Result<Decision, String>,
+        outcome: &Result<Released, String>,
         closings: u64,
         answers: &mut [Vec<Option<Answer>>],
     ) {
@@ -272,8 +289,8 @@ impl<P: Prompter> Broker<P> {
         for (index, one) in asked.iter().enumerate() {
             let answer = match outcome {
                 Err(detail) => Answer::Failed(detail.clone()),
-                Ok(decision) if !void && decision.released.contains(&index) => {
-                    let lasts = match decision.scope {
+                Ok(released) if !void && released.asked.contains(&index) => {
+                    let lasts = match released.scope {
                         Scope::Once => None,
                         Scope::Session => Some(SESSION),
                         Scope::Hour => Some(HOUR),
@@ -387,11 +404,15 @@ impl<P: Prompter> Broker<P> {
 
 /// What has to be open to answer them.
 fn wanted(batch: &[Request]) -> Wanted {
+    let mut folders: Vec<PathBuf> = batch
+        .iter()
+        .map(|request| request.peer.purpose.folder.clone())
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
     Wanted {
         ids: each(batch).map(|(_, id)| id.clone()).collect(),
-        folder: batch
-            .first()
-            .map(|request| request.peer.purpose.folder.clone()),
+        folders,
         homes: Vec::new(),
     }
 }

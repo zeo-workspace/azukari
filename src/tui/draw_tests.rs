@@ -4,7 +4,7 @@ use super::*;
 use crate::agent::peer::Process;
 use crate::agent::seat::ToSeat;
 use crate::agent::warning::{Warning, Why};
-use crate::agent::window::{Item, Jailed, PasswordFor};
+use crate::agent::window::{AskingFolder, Item, Jailed, PasswordFor};
 use crate::agent::wire::{Reply, WireOpen, WirePlace, WireStatus};
 use crate::safe::ring::Place;
 use crate::secret::{Day, Details};
@@ -93,6 +93,7 @@ fn question(command: &str) -> Asking {
         program: "zeo".to_owned(),
         folder: "/work".to_owned(),
         items: vec![item("Cloudflare", Vec::new()), item("Other", vec![warning])],
+        folders: Vec::new(),
     })
 }
 
@@ -159,6 +160,39 @@ fn a_question_shows_the_whole_command_and_its_warnings() {
         assert!(joined.contains("zeoasksfor2secrets"));
         assert!(joined.contains("rrelease1"), "{joined}");
     }
+}
+
+#[test]
+fn the_folders_of_one_question_are_whole_and_have_ticks() {
+    let Asking::Release(mut question) = question("/usr/bin/tool") else {
+        panic!("not a release");
+    };
+    let folder = |folder: String, items: &[usize]| AskingFolder {
+        folder,
+        items: items.to_vec(),
+    };
+    let long = format!("/work/{}/end", "a".repeat(90));
+    question.folders = vec![folder("/work/one".to_owned(), &[0, 1]), folder(long, &[1])];
+    let mut app = app(1);
+    ask(&mut app, Asking::Release(question));
+    let shown = screen(&app, 60, 50);
+    let text = shown.join("\n");
+    for part in [
+        "zeo asks for 2 secrets in 2 folders",
+        "[x] /work/one",
+        "aaa/end",
+        "Only in /work/one",
+        "r release 1 ",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let later = Instant::now() + std::time::Duration::from_secs(2);
+    app.on_key(&Key::Char(' '), later);
+    let text = screen(&app, 60, 50).join("\n");
+    assert!(
+        text.contains("[ ] /work/one") && text.contains("r release 0 "),
+        "{text}"
+    );
 }
 
 #[test]

@@ -45,7 +45,10 @@ pub enum Mode {
         all: bool,
     },
     /// Passes azukari's questions to the application that started this, as JSON lines.
-    Attach,
+    /// `folders`: also one question about several folders.
+    Attach {
+        folders: bool,
+    },
     /// The gatekeeper itself. `background` starts it detached and returns.
     Agent {
         background: bool,
@@ -291,6 +294,7 @@ fn parse_plain(
         "list" => &["--json", "--all", "--if-open"],
         "agent" => &["--background"],
         "tui" => &["--answer-all"],
+        "attach" => &["--folders"],
         _ => &[],
     };
     let mut given = [false; 3];
@@ -315,7 +319,7 @@ fn parse_plain(
             if_open: third,
         }),
         "tui" => Mode::Tui { all: first },
-        "attach" => Mode::Attach,
+        "attach" => Mode::Attach { folders: first },
         _ => Mode::Agent { background: first },
     })
 }

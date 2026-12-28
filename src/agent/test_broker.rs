@@ -222,6 +222,17 @@ pub fn here(command: &str) -> Peer {
 pub fn yes(released: &[usize], scope: Scope) -> Option<Decision> {
     Some(Decision {
         released: released.to_vec(),
+        folders: None,
+        scope,
+    })
+}
+
+/// The same for a question about several folders.
+#[allow(clippy::unnecessary_wraps)] // As the prompter answers.
+pub fn yes_in(folders: &[usize], released: &[usize], scope: Scope) -> Option<Decision> {
+    Some(Decision {
+        released: released.to_vec(),
+        folders: Some(folders.to_vec()),
         scope,
     })
 }

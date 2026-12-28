@@ -1,7 +1,7 @@
 use super::super::grants::COOLDOWN;
 use super::super::jail;
 use super::super::test_broker::*;
-use super::super::window::{Change, PasswordFor};
+use super::super::window::{Change, Decision, PasswordFor};
 use super::*;
 use crate::secret::{Day, Details, Home};
 use zeroize::Zeroizing;
@@ -37,6 +37,70 @@ fn several_servers_get_one_password_and_one_window() {
             .text
             .starts_with("one has no exact version")
     );
+}
+
+/// The operator, 2026-12-27: nine projects of one Zeo asked nine times for the same keys.
+#[test]
+fn several_projects_get_one_window_and_an_approval_each() {
+    let shared = |name| (Home::Shared, Details::for_variable(name));
+    let scene = scene_with("broker-folders", &[shared("A"), shared("B")]);
+    scene.passwords(&[Some(PASSWORD)]).decisions(vec![
+        yes_in(&[0, 2], &[0, 1], Scope::Session),
+        yes(&[0], Scope::Session),
+    ]);
+    let asks = |folder: &str, at: usize| {
+        let mut request = scene.asks(["one", "two"][at], &[at]);
+        request.peer.purpose.folder = folder.into();
+        request
+    };
+    let batch: Vec<Request> = ["/w/c", "/w/a", "/w/b"]
+        .iter()
+        .flat_map(|folder| [asks(folder, 0), asks(folder, 1)])
+        .collect();
+    let answers = scene.decide_together(batch.clone(), |_| Vec::new());
+    let expected = ["value of A", "value of B", "value of A", "value of B"];
+    assert_eq!(answers[..4].concat(), expected);
+    assert_eq!(answers[4..].concat(), ["denied", "denied"], "b is unticked");
+
+    let question = &scene.questions()[0];
+    assert_eq!(question.items.len(), 2);
+    let folders: Vec<&str> = question.folders.iter().map(|f| f.folder.as_str()).collect();
+    assert_eq!(folders, ["/w/a", "/w/b", "/w/c"]);
+    // It opens what each of them is in, with one password.
+    let PasswordFor::Open { folders, .. } = &scene.asked_passwords()[0] else {
+        panic!("another password");
+    };
+    assert_eq!(folders.len(), 3);
+
+    // What is remembered is for that folder only.
+    assert_eq!(scene.known(&batch[0]).unwrap(), ["value of A"]);
+    assert_eq!(scene.known(&batch[4]).unwrap(), ["denied"]);
+    wait(COOLDOWN);
+    assert!(scene.known(&batch[4]).is_none());
+    assert_eq!(scene.decide(&batch[4]), ["value of A"]);
+    assert_eq!(scene.questions()[1].folders, [], "one folder, as ever");
+    assert_eq!(scene.questions()[1].folder, "/w/b");
+}
+
+#[test]
+fn a_strict_secret_of_several_projects_takes_one_password() {
+    let details = Details {
+        policy: Policy::EachPassword,
+        ..Details::for_variable("KEY")
+    };
+    let scene = scene_with("broker-folders-strict", &[(Home::Shared, details)]);
+    scene
+        .passwords(&[Some(PASSWORD), Some(PASSWORD)])
+        .decisions(vec![yes_in(&[0, 1], &[0], Scope::Session)]);
+    let batch = ["/a", "/b"].map(|folder| {
+        let mut request = scene.asks("server", &[0]);
+        request.peer.purpose.folder = folder.into();
+        request
+    });
+    let answers = scene.decide_together(batch.to_vec(), |_| Vec::new());
+    assert_eq!(answers.concat(), ["value of KEY", "value of KEY"]);
+    let names = vec!["KEY".to_owned()];
+    assert_eq!(scene.asked_passwords()[1], PasswordFor::Release { names });
 }
 
 #[test]
@@ -174,7 +238,7 @@ fn three_wrong_passwords_or_a_cancel_release_nothing() {
     assert_eq!(scene.decide(&scene.asks("server", &[0])), ["denied"]);
     let open = |wrong| PasswordFor::Open {
         wrong,
-        folder: Some("/work".into()),
+        folders: vec!["/work".into()],
         names: Vec::new(),
         new_projects: Vec::new(),
         attaches: None,
@@ -337,7 +401,7 @@ fn another_project_needs_the_password_again() {
         scene.asked_passwords()[1],
         PasswordFor::Open {
             wrong: None,
-            folder: Some("/other".into()),
+            folders: vec!["/other".into()],
             names: vec!["KEY".into()],
             new_projects: Vec::new(),
             attaches: None,

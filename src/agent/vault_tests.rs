@@ -8,7 +8,7 @@ const NOW: Now = Duration::from_secs(1_000);
 fn wants(ids: &[&Id], folder: &str) -> Wanted {
     Wanted {
         ids: ids.iter().map(|id| (*id).clone()).collect(),
-        folder: Some(folder.into()),
+        folders: vec![folder.into()],
         homes: Vec::new(),
     }
 }

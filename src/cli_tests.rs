@@ -430,7 +430,9 @@ fn the_plain_commands_take_their_flags_and_nothing_else() {
 fn what_stays_to_answer_takes_no_command() {
     assert_eq!(mode(&["tui"]), Mode::Tui { all: false });
     assert_eq!(mode(&["tui", "--answer-all"]), Mode::Tui { all: true });
-    assert_eq!(mode(&["attach"]), Mode::Attach);
+    assert_eq!(mode(&["attach"]), Mode::Attach { folders: false });
+    let both = mode(&["attach", "--folders"]);
+    assert_eq!(both, Mode::Attach { folders: true });
     for name in ["tui", "attach"] {
         assert_eq!(usage(&[name, "sh"]), UsageError::ExtraArgument { arg: 2 });
         assert_eq!(

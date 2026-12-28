@@ -45,7 +45,11 @@ function label(text, classes = [], wrap = Pango.WrapMode.WORD_CHAR) {
 
 const approval = request.items !== undefined;
 const words = request.words;
-const refuse = () => answer(approval ? { release: [], lasts: 'once' } : { yes: false });
+// One question may be about several folders, each with a tick.
+const folders = request.folders ?? [];
+const refuse = () => answer(approval
+    ? { release: [], folders: [], lasts: 'once' }
+    : { yes: false });
 
 const window = new Gtk.Window({
     title: 'azukari',
@@ -77,10 +81,12 @@ const body = new Gtk.Box({
 window.set_child(body);
 
 body.append(label(request.heading, ['title-2']));
-body.append(label(
-    approval ? request.folder : request.asked_by,
-    ['dim-label'],
-    Pango.WrapMode.CHAR));
+if (folders.length === 0) {
+    body.append(label(
+        approval ? request.folder : request.asked_by,
+        ['dim-label'],
+        Pango.WrapMode.CHAR));
+}
 
 const rows = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12 });
 body.append(new Gtk.ScrolledWindow({
@@ -92,14 +98,33 @@ body.append(new Gtk.ScrolledWindow({
 }));
 
 const ticks = [];
+const places = [];
+const ticked = all => all.flatMap((tick, i) => tick.active ? [i] : []);
 let armed = false;
 const yes = new Gtk.Button({ sensitive: false });
 
 function refresh() {
-    const chosen = ticks.filter(tick => tick.active).length;
+    // Ticked, and for a folder that is.
+    const chosen = ticked(ticks).filter(i => folders.length === 0 ||
+        folders.some((one, at) => places[at].active && one.items.includes(i))).length;
     if (approval)
         yes.label = chosen === 0 ? words.release : words.release_some.replace('%1', chosen);
     yes.sensitive = armed && (!approval || chosen > 0);
+}
+
+if (folders.length > 0) {
+    rows.append(label(words.folders, ['heading']));
+    for (const one of folders) {
+        // Whole, as the command: two folders may differ in the middle.
+        const tick = new Gtk.CheckButton({
+            child: label(one.name, [], Pango.WrapMode.CHAR),
+            active: true,
+        });
+        tick.connect('toggled', refresh);
+        places.push(tick);
+        rows.append(tick);
+    }
+    rows.append(label(words.secrets, ['heading']));
 }
 
 for (const item of request.items ?? []) {
@@ -116,6 +141,8 @@ for (const item of request.items ?? []) {
     texts.append(label(item.command, ['monospace'], Pango.WrapMode.CHAR));
     if (item.jail !== '')
         texts.append(label(item.jail, ['dim-label'], Pango.WrapMode.CHAR));
+    if (item.only !== '')
+        texts.append(label(item.only, ['dim-label'], Pango.WrapMode.CHAR));
     if (item.note !== '')
         texts.append(label(item.note, ['dim-label']));
     const without = label(item.without);
@@ -179,7 +206,7 @@ no.connect('clicked', refuse);
 if (!approval)
     yes.label = request.action;
 yes.connect('clicked', () => answer(approval
-    ? { release: ticks.flatMap((tick, i) => tick.active ? [i] : []), lasts: lasts }
+    ? { release: ticked(ticks), folders: ticked(places), lasts: lasts }
     : { yes: true }));
 const buttons = new Gtk.Box({ spacing: 12 });
 buttons.append(clock);

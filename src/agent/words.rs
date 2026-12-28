@@ -5,7 +5,7 @@
 
 use super::language::Language::{self, English, Portuguese};
 use super::warning::Why;
-use super::window::{Edits, Item, Jailed, PasswordFor, Removed};
+use super::window::{Edits, Item, Jailed, PasswordFor, Question, Removed};
 use crate::check::escape as visible;
 use crate::secret::{Difference, Field, Policy};
 use serde_json::{Value, json};
@@ -33,15 +33,32 @@ pub fn fixed(language: Language) -> Value {
         "cancel": pick("Cancel", "Cancelar"),
         "release": pick("Release", "Liberar"),
         "release_some": pick("Release %1", "Liberar %1"),
+        "folders": pick("Folders", "Pastas"),
+        "secrets": pick("Secrets", "Segredos"),
     })
 }
 
-pub fn asks(program: &str, count: usize, language: Language) -> String {
-    match (language, count) {
+pub fn asks(program: &str, question: &Question, language: Language) -> String {
+    let asks = match (language, question.items.len()) {
         (English, 1) => format!("{program} asks for a secret"),
-        (English, _) => format!("{program} asks for {count} secrets"),
+        (English, count) => format!("{program} asks for {count} secrets"),
         (Portuguese, 1) => format!("{program} pede um segredo"),
-        (Portuguese, _) => format!("{program} pede {count} segredos"),
+        (Portuguese, count) => format!("{program} pede {count} segredos"),
+    };
+    match (language, question.folders.len()) {
+        (_, 0) => asks,
+        (English, count) => format!("{asks} in {count} folders"),
+        (Portuguese, count) => format!("{asks} em {count} pastas"),
+    }
+}
+
+/// Which folders a secret is for, when it is not for all of the ones in the question.
+pub fn only_in(question: &Question, item: usize, language: Language) -> String {
+    let folders = question.only_in(item).join(", ");
+    match language {
+        _ if folders.is_empty() => String::new(),
+        English => format!("Only in {folders}"),
+        Portuguese => format!("Só em {folders}"),
     }
 }
 
@@ -239,7 +256,7 @@ pub fn password(what: &PasswordFor, language: Language) -> Password {
         ),
         PasswordFor::Open {
             wrong,
-            folder,
+            folders,
             names,
             new_projects,
             attaches,
@@ -257,9 +274,12 @@ pub fn password(what: &PasswordFor, language: Language) -> Password {
                 );
                 lines.push(format!("{to}: {folder}"));
             }
-            if let Some(folder) = folder.as_ref().filter(|_| new_projects.is_empty()) {
-                let folder = visible(&folder.display().to_string());
-                lines.push(format!("{}: {folder}", pick("In", "Em")));
+            if new_projects.is_empty() && !folders.is_empty() {
+                let folders: Vec<String> = folders
+                    .iter()
+                    .map(|folder| visible(&folder.display().to_string()))
+                    .collect();
+                lines.push(format!("{}: {}", pick("In", "Em"), folders.join(", ")));
             }
             if let Some(program) = attaches {
                 lines.push(attached(program, language));

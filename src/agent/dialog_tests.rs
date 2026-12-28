@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::peer::Process;
 use crate::agent::warning::Why;
-use crate::agent::window::Jailed;
+use crate::agent::window::{AskingFolder, Jailed};
 use crate::secret::Policy;
 use crate::test_util::{id, program, temp_dir};
 use std::collections::BTreeSet;
@@ -41,6 +41,19 @@ fn question() -> Question {
         program: "zeo".into(),
         folder: "/work/ç\u{2028}\"+evil()+\"".into(),
         items: vec![item()],
+        folders: Vec::new(),
+    }
+}
+
+fn about_two_folders() -> Question {
+    let folder = |folder: &str, items: &[usize]| AskingFolder {
+        folder: folder.to_owned(),
+        items: items.to_vec(),
+    };
+    Question {
+        items: vec![item(), item()],
+        folders: vec![folder("/a", &[0, 1]), folder("/b\u{202e}", &[1])],
+        ..question()
     }
 }
 
@@ -77,6 +90,19 @@ fn a_row_says_what_the_command_line_does_not() {
         super::row(&unnamed, Language::English)["about"],
         "cloudflare · example.com · site"
     );
+}
+
+#[test]
+fn a_row_says_which_folders_it_is_for_unless_it_is_for_all() {
+    let question = about_two_folders();
+    let rows = rows(&question, Language::English);
+    assert_eq!(rows[0]["only"], "Only in /a");
+    assert_eq!(rows[1]["only"], "");
+    let folders = folders(&question);
+    assert_eq!(folders[1]["name"], "/b\\u{202e}");
+    assert_eq!(folders[1]["items"], json!([1]));
+    let heading = words::asks("zeo", &question, Language::Portuguese);
+    assert_eq!(heading, "zeo pede 2 segredos em 2 pastas");
 }
 
 #[test]
@@ -121,8 +147,11 @@ fn the_windows_read_and_write_the_fields_used_here() {
         "\"session\"",
         "\"once\"",
         "\"hour\"",
-        "release: release",
+        "release: ticked(picked)",
+        "folders: ticked(places)",
         "lasts: lasts.choice",
+        "request.folders",
+        "modelData.only",
         "modelData.name",
         "modelData.about",
         "modelData.command",
@@ -148,8 +177,12 @@ fn the_windows_read_and_write_the_fields_used_here() {
         "'session'",
         "'once'",
         "'hour'",
-        "release: ",
+        "release: ticked(ticks)",
+        "folders: ticked(places)",
         "lasts: lasts",
+        "request.folders",
+        "one.name",
+        "item.only",
         "yes: true",
         "item.name",
         "item.about",
@@ -207,13 +240,16 @@ word=$(grep -o 'azukari-[0-9a-f]*:' "$last")
             &dir,
             "ask",
             &format!(
-                "{check}echo \"qml: $word{{\\\"release\\\":[0],\\\"lasts\\\":\\\"hour\\\"}}\" >&2\nsleep 5\n"
+                "{check}echo \"qml: $word{{\\\"release\\\":[0],\\\"folders\\\":[1],\\\"lasts\\\":\\\"hour\\\"}}\" >&2\nsleep 5\n"
             ),
         );
         let decision = ask_approval(toolkit, &window, &question())
             .unwrap()
             .unwrap();
         assert_eq!((decision.released, decision.scope), (vec![0], Scope::Hour));
+        assert_eq!(decision.folders, None, "it was asked about one");
+        let decision = ask_approval(toolkit, &window, &about_two_folders()).unwrap();
+        assert_eq!(decision.unwrap().folders, Some(vec![1]));
 
         let window = program(
             &dir,

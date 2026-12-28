@@ -99,6 +99,38 @@ fn commands_started_together_share_one_window() {
     assert_eq!(home.windows(), 1);
 }
 
+/// The operator, 2026-12-27: nine projects of one Zeo asked nine times for the same keys.
+#[test]
+fn projects_that_open_together_share_one_window() {
+    let home = TestHome::with_key("projects", &["release 0,1 session 0,2"]);
+    let shared = home.add(&["--shared", "SHARED"], "fixture-shared-value-0005");
+    let start = |folder: &str, n: u8| {
+        let folder = home.dir.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = format!("echo {n} $SHARED");
+        let mut command = home.command(&["--env", "SHARED", "--", "sh", "-c", &script]);
+        command.current_dir(folder).env("SHARED", &shared);
+        command.spawn().unwrap()
+    };
+    let mut children = Vec::new();
+    for folder in ["a", "b", "c"] {
+        children.extend([start(folder, 1), start(folder, 2)]);
+        // Zeo opens one after the other: this is longer than a project alone waits for.
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let said: Vec<String> = children
+        .into_iter()
+        .map(|child| said(&child.wait_with_output().unwrap()))
+        .collect();
+    let given = |n: u8| format!("{n} fixture-shared-value-0005");
+    let expected = [&given(1), &given(2), "", "", &given(1), &given(2)];
+    assert_eq!(said, expected, "{}", home.asked());
+    assert_eq!(home.windows(), 1);
+    // The folder that got a yes keeps it, and only that one.
+    let again = start("c", 1).wait_with_output().unwrap();
+    assert_eq!((common::home::said(&again), home.windows()), (given(1), 1));
+}
+
 /// As a project that opens: a server asks at once, and the agent while the password is typed.
 #[test]
 fn a_command_started_while_the_password_is_typed_shares_the_window() {

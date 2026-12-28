@@ -20,6 +20,11 @@ use std::time::Duration;
 /// How long requests that arrive together are gathered before the window opens. A
 /// project starts its servers within this.
 const GATHER: Duration = Duration::from_secs(1);
+/// And until nothing more came for this long: an application with several projects open starts
+/// theirs one after the other.
+const QUIET: Duration = Duration::from_millis(500);
+/// But no longer than this, or something that never stops asking would never be asked about.
+const GATHER_AT_MOST: Duration = Duration::from_secs(4);
 /// The same once more when the safe was closed until now. Zeo lists the secrets before it starts
 /// an agent in a jail, which waits for the password as well, and asks for them 0.02 s after it.
 const GATHER_AFTER_PASSWORD: Duration = Duration::from_millis(500);
@@ -180,7 +185,7 @@ fn listen(socket: &Path) -> std::io::Result<Option<(UnixListener, std::fs::File)
 }
 
 impl<P: Prompter> Agent<P> {
-    /// Takes requests in turn, those of one session and folder together.
+    /// Takes requests in turn, those of one session together.
     fn ask_in_turn(&self, incoming: &Receiver<Waiting>) {
         let mut waiting: Vec<Waiting> = Vec::new();
         loop {
@@ -190,18 +195,18 @@ impl<P: Prompter> Agent<P> {
                     Err(_) => return,
                 }
             }
-            std::thread::sleep(GATHER);
-            waiting.extend(incoming.try_iter());
-            let mut batch = take_batch(&mut waiting);
-            let Some(first) = batch.first().map(|one| one.request.clone()) else {
+            gather(&mut waiting, incoming);
+            let Some(first) = waiting.first().map(|one| one.request.clone()) else {
                 continue;
             };
+            let joins = self.broker.prompter.joins_folders(first.peer.session);
+            let mut batch = take_alike(&mut waiting, &first, joins);
             let answers = self.broker.decide(requests(&batch), |just_opened| {
                 if just_opened {
                     std::thread::sleep(GATHER_AFTER_PASSWORD);
                 }
                 waiting.extend(incoming.try_iter());
-                let late = take_alike(&mut waiting, &first);
+                let late = take_alike(&mut waiting, &first, joins);
                 let requests = requests(&late);
                 batch.extend(late);
                 requests
@@ -322,21 +327,29 @@ impl<P: Prompter> Agent<P> {
     }
 }
 
-/// The first request and every other of the same session and folder, in order.
-fn take_batch(waiting: &mut Vec<Waiting>) -> Vec<Waiting> {
-    match waiting.first().map(|one| one.request.clone()) {
-        Some(first) => take_alike(waiting, &first),
-        None => Vec::new(),
+/// Adds what arrives with the first request.
+fn gather(waiting: &mut Vec<Waiting>, incoming: &Receiver<Waiting>) {
+    let mut spent = Duration::ZERO;
+    loop {
+        let before = waiting.len();
+        std::thread::sleep(QUIET);
+        waiting.extend(incoming.try_iter());
+        spent += QUIET;
+        let quiet = waiting.len() == before;
+        if spent >= GATHER_AT_MOST || (quiet && spent >= GATHER) {
+            return;
+        }
     }
 }
 
-/// The ones of the same session and folder as `first`.
-fn take_alike(waiting: &mut Vec<Waiting>, first: &Request) -> Vec<Waiting> {
+/// The ones of the same session as `first`, in order; without `joins`, of the same folder too.
+fn take_alike(waiting: &mut Vec<Waiting>, first: &Request, joins: bool) -> Vec<Waiting> {
     waiting.truncate(MAX_WAITING);
     let (session, folder) = (first.peer.session, &first.peer.purpose.folder);
     waiting
         .extract_if(.., |one| {
-            one.request.peer.session == session && one.request.peer.purpose.folder == *folder
+            let peer = &one.request.peer;
+            peer.session == session && (joins || peer.purpose.folder == *folder)
         })
         .collect()
 }
@@ -375,7 +388,7 @@ mod tests {
     use crate::test_util::peer;
 
     #[test]
-    fn one_window_per_session_and_folder() {
+    fn one_window_per_session_or_per_folder_of_it() {
         let one = |session: i32, folder: &str| {
             let mut peer = peer(session, "server");
             peer.purpose.folder = folder.into();
@@ -387,9 +400,15 @@ mod tests {
                 reply: channel().0,
             }
         };
-        let mut waiting = vec![one(1, "/a"), one(2, "/a"), one(1, "/a"), one(1, "/b")];
-        assert_eq!(take_batch(&mut waiting).len(), 2);
-        assert_eq!(take_batch(&mut waiting).len(), 1);
+        let all = || vec![one(1, "/a"), one(2, "/a"), one(1, "/a"), one(1, "/b")];
+        let mut waiting = all();
+        let first = waiting[0].request.clone();
+        assert_eq!(take_alike(&mut waiting, &first, true).len(), 3);
         assert_eq!(waiting.len(), 1);
+
+        // For an application that shows only questions about one folder.
+        let mut waiting = all();
+        assert_eq!(take_alike(&mut waiting, &first, false).len(), 2);
+        assert_eq!(waiting.len(), 2);
     }
 }

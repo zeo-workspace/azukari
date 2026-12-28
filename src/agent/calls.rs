@@ -102,7 +102,7 @@ impl<P: Prompter> Agent<P> {
             Call::Attach => match peer.seat {
                 // It proves itself with its first call.
                 Some(SeatKind::Interface) => Reply::Done(true),
-                Some(SeatKind::Application) => done(Broker::<Seats<P>>::attach(peer)),
+                Some(SeatKind::Application { .. }) => done(Broker::<Seats<P>>::attach(peer)),
                 None => not_understood(),
             },
             Call::Prove { .. } => not_understood(),

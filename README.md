@@ -195,6 +195,11 @@ stdout  {"dismissed":true}
 ```
 
 - `items` in the answer are positions; none of them is a no. `lasts` is `once`, `session` or `hour`.
+- With `azukari attach --folders`, what several folders ask for at the same time is one question.
+  It then has `folders` too: each with its `folder` and, in `items`, the positions of what is asked
+  for in it. Give each a tick, and answer with `folders`, the positions of the ticked ones, beside
+  `items`: a secret is released where both are ticked. Without `folders` in the answer it is a no.
+  A question about one folder has only `folder`, as above, and without the option every question is.
 - A question may also be `{"change":{"title":…,"lines":[…],"action":…}}`, answered with
   `{"change":true}`.
 - What azukari says is in English. For your own words, a `release` item says with `shared` that its

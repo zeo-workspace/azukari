@@ -74,9 +74,11 @@ Keep secrets:
                   variables instead of the ones that look like a key
 
 For an application that shows azukari's questions itself:
-  azukari attach  print each question of what the application starts as a JSON line, and
+  azukari attach [--folders]
+                  print each question of what the application starts as a JSON line, and
                   read each answer from stdin; the first one asks the operator for the
-                  password, in a window; see the README
+                  password, in a window. --folders: it can show one question about several
+                  folders; see the README
 
 PLACE: --project DIR, or --shared for what every project uses. Without it: the project of
 the current folder, or of FILE.
@@ -150,7 +152,7 @@ pub fn main_with<S: Keeper, P: Prompter + 'static>(store: &S, prompter: P) -> Ex
             let paths = Paths::from_env(|name| std::env::var_os(name));
             return ExitCode::from(tui::run(paths.as_ref(), all, stdout, &logger));
         }
-        Mode::Attach => {
+        Mode::Attach { .. } => {
             let paths = Paths::from_env(|name| std::env::var_os(name));
             return ExitCode::from(attach::run(paths.as_ref(), stdout, &logger));
         }
@@ -247,7 +249,7 @@ pub fn run<S: Keeper>(
         // Handled before a store is needed.
         Mode::Safe(_)
         | Mode::Tui { .. }
-        | Mode::Attach
+        | Mode::Attach { .. }
         | Mode::Agent { .. }
         | Mode::Helper { .. }
         | Mode::Help

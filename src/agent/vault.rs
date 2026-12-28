@@ -23,8 +23,8 @@ pub const LASTS: Duration = Duration::from_hours(8);
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Wanted {
     pub ids: Vec<Id>,
-    /// Whose project's compartment to open too.
-    pub folder: Option<PathBuf>,
+    /// Whose projects' compartments to open too.
+    pub folders: Vec<PathBuf>,
     /// Where something is about to be stored. A project without a compartment gets one.
     pub homes: Vec<Home>,
 }
@@ -185,11 +185,9 @@ impl Vault {
             .collect();
         needed.extend(store_in);
         // So that the shared keys, and the next one of the same project, need no password.
-        let handy = [
-            index.shared(),
-            wanted.folder.as_ref().and_then(|f| index.project_of(f)),
-        ];
-        let handy: Vec<Id> = handy.into_iter().flatten().map(|p| p.id.clone()).collect();
+        let own = wanted.folders.iter().map(|f| index.project_of(f));
+        let handy = std::iter::once(index.shared()).chain(own);
+        let handy: Vec<Id> = handy.flatten().map(|p| p.id.clone()).collect();
         let handy = handy.into_iter().map(|id| (id, false));
         for (id, must) in needed.into_iter().map(|id| (id, true)).chain(handy) {
             let until = now + LASTS;

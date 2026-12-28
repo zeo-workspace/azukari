@@ -135,14 +135,16 @@ impl Prompter for Script {
     fn approve(&self, question: &Question) -> Result<Option<Decision>, String> {
         let line = self.answer(&format!("{question:?}"))?;
         let words: Vec<&str> = line.split(' ').collect();
-        let ["release", positions, lasts] = words[..] else {
-            return Ok(None);
+        let positions = |text: &str| text.split(',').filter_map(|p| p.parse().ok()).collect();
+        // `release 0,1 session`, or `release 0,1 session 0,2` for some of the folders.
+        let (released, lasts, folders) = match words[..] {
+            ["release", released, lasts] => (released, lasts, None),
+            ["release", released, lasts, folders] => (released, lasts, Some(folders)),
+            _ => return Ok(None),
         };
         Ok(Some(Decision {
-            released: positions
-                .split(',')
-                .filter_map(|p| p.parse().ok())
-                .collect(),
+            released: positions(released),
+            folders: folders.map(positions),
             scope: Scope::of(lasts),
         }))
     }
