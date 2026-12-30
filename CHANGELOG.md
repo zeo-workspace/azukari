@@ -8,6 +8,8 @@ recorded under `## [Unreleased]` until a version is tagged.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-30
+
 ### Added
 
 - **One question for several folders.** When an application with several projects open starts their
