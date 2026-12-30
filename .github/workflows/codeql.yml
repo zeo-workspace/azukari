@@ -1,0 +1,68 @@
+# CodeQL over what azukari ships: the Rust program and the JavaScript of its windows (assets/).
+#
+# This replaces CodeQL's default setup for one reason: default setup reads Rust with
+# cfg(test) on and has no switch for it. On 2026-12-27 that gave 23 alerts, 20 of them in
+# test code, enough to hide a real one.
+#
+# Default setup must be off for this repository, or the upload is refused: default setup and
+# a workflow like this one cannot both own a language. The categories are the ones default
+# setup used, so the alerts already open are closed or kept by the same history.
+#
+# Every action is pinned by commit SHA, as in the chain's other repositories.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, Monday 05:53 UTC: new queries find old code.
+    - cron: "53 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "codeql-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    # A runaway guard, not a budget: extraction without a build takes a few minutes.
+    timeout-minutes: 30
+    permissions:
+      contents: read # the checkout
+      # The one write in this workflow.
+      security-events: write # uploading the SARIF result to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, javascript-typescript]
+    env:
+      # Read the code that ships: without this, `#[cfg(test)]` code is reported and
+      # `#[cfg(not(test))]` code is never read.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
